@@ -1,0 +1,22 @@
+[package]
+name = "strip_transform_harness"
+version.workspace = true
+description = "Browser harness for experimenting with transform-independent sparse strips: strips are baked and uploaded once, then panned and zoomed in the shader."
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+skrifa = { workspace = true, features = ["std"] }
+vello_common = { workspace = true, features = ["std", "pico_svg"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+console_error_panic_hook = { workspace = true }
+wasm-bindgen = { workspace = true }

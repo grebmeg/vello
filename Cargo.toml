@@ -21,6 +21,7 @@ members = [
     "vello_gpu/examples/native_webgl",
     "vello_gpu/examples/wgpu_webgl",
     "vello_gpu/examples/wgpu_webgpu",
+    "vello_gpu/examples/strip_transform_harness",
     "vello_gpu/examples/winit",
 
     "vello_bench",

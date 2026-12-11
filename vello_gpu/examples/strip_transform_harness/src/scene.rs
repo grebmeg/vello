@@ -1,0 +1,439 @@
+// Copyright 2026 the Vello Authors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The objects placed on the canvas and the GPU data derived from them.
+
+use core::fmt::Write as _;
+
+use vello_common::kurbo::{Affine, Rect};
+
+use crate::artifact::{Artifact, Stats};
+use crate::raster::{Rasterizer, fill_rule};
+use crate::reference::Reference;
+use crate::shapes::{self, PathItem, ShapeDef, Style};
+
+/// Width of the data texture in texels. Texel `i` is at (`i % DATA_WIDTH`, `i / DATA_WIDTH`).
+pub const DATA_WIDTH: usize = 1024;
+const ROW_WORDS: usize = DATA_WIDTH * 4;
+
+/// Number of values per entry of [`Scene::draws`].
+pub const DRAW_STRIDE: usize = 21;
+
+/// What the reference renderer rasterizes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReferenceSource {
+    /// The path, flattened at the view transform. This is what Vello GPU does today.
+    Path,
+    /// The path, flattened at [`FINE_DETAIL`] times the resolution of the view.
+    FinePath,
+    /// The lines of the baked artifacts, mapped by the view transform. This leaves resampling
+    /// as the only difference to the cached renderer.
+    BakedLines,
+}
+
+/// How much finer [`ReferenceSource::FinePath`] flattens.
+pub const FINE_DETAIL: f64 = 8.;
+
+/// A shape instance on the canvas.
+#[derive(Debug)]
+struct Object {
+    id: u32,
+    shape: &'static ShapeDef,
+    /// Position of the object-local origin in world coordinates.
+    position: [f64; 2],
+    /// Bounding box in object-local coordinates.
+    bbox: Rect,
+    items: Vec<PathItem>,
+    /// One artifact per item.
+    artifacts: Vec<Artifact>,
+}
+
+/// All objects, their baked artifacts, and the buffers the page uploads.
+#[derive(Debug, Default)]
+pub struct Scene {
+    raster: Rasterizer,
+    objects: Vec<Object>,
+    next_id: u32,
+    /// The texels of all artifacts, four words each, in object order.
+    heap: Vec<u32>,
+    /// First row of the data texture that changed since the last upload.
+    dirty_row: Option<usize>,
+    /// The quads of all artifacts.
+    quads: Vec<u16>,
+    /// One entry of [`DRAW_STRIDE`] values per artifact, in painter's order:
+    /// object id, the five section offsets as absolute texel indices, grid columns and rows,
+    /// first quad, band quad count, fill quad count, bake scale, origin x and y, object x and y,
+    /// premultiplied RGBA8 color, and whether the fill rule is even-odd.
+    draws: Vec<f64>,
+    reference: Reference,
+}
+
+fn premultiply(color: [u8; 4]) -> [u8; 4] {
+    let alpha = u32::from(color[3]);
+    let channel = |c: u8| ((u32::from(c) * alpha + 127) / 255) as u8;
+    [
+        channel(color[0]),
+        channel(color[1]),
+        channel(color[2]),
+        color[3],
+    ]
+}
+
+impl Scene {
+    /// Create an empty scene.
+    pub fn new() -> Self {
+        Self {
+            next_id: 1,
+            ..Self::default()
+        }
+    }
+
+    /// Add the palette shape `shape_id`, centered on (`x`, `y`) in world coordinates, and bake it
+    /// at `bake_scale`. Returns the new object's id, or `None` for an unknown shape.
+    pub fn add_object(&mut self, shape_id: &str, x: f64, y: f64, bake_scale: f64) -> Option<u32> {
+        let shape = shapes::find(shape_id)?;
+        let items = shape.build();
+        let bbox = items
+            .iter()
+            .map(|item| self.raster.bounding_box(item))
+            .reduce(|a, b| a.union(b))
+            .unwrap_or_default();
+        let center = bbox.center();
+        let artifacts = items
+            .iter()
+            .map(|item| Artifact::bake(&mut self.raster, item, bake_scale))
+            .collect();
+        let id = self.next_id;
+        self.next_id += 1;
+        self.objects.push(Object {
+            id,
+            shape,
+            // Whole pixels, so that a new object starts out aligned to the pixel grid at zoom 1.
+            position: [(x - center.x).round(), (y - center.y).round()],
+            bbox,
+            items,
+            artifacts,
+        });
+        self.rebuild(self.objects.len() - 1);
+        Some(id)
+    }
+
+    /// Remove an object.
+    pub fn remove_object(&mut self, id: u32) {
+        self.objects.retain(|object| object.id != id);
+        self.rebuild(0);
+    }
+
+    /// Remove all objects.
+    pub fn clear(&mut self) {
+        self.objects.clear();
+        self.rebuild(0);
+    }
+
+    /// Move an object by (`dx`, `dy`) in world coordinates.
+    pub fn translate_object(&mut self, id: u32, dx: f64, dy: f64) {
+        if let Some(object) = self.objects.iter_mut().find(|object| object.id == id) {
+            object.position[0] += dx;
+            object.position[1] += dy;
+            self.rebuild_draws();
+        }
+    }
+
+    /// Bake all objects again at `bake_scale`.
+    pub fn rebake(&mut self, bake_scale: f64) {
+        for object in &mut self.objects {
+            for (item, artifact) in object.items.iter().zip(&mut object.artifacts) {
+                *artifact = Artifact::bake(&mut self.raster, item, bake_scale);
+            }
+        }
+        self.rebuild(0);
+    }
+
+    /// Lay out the artifacts of the objects from `first_object` on in the heap.
+    fn rebuild(&mut self, first_object: usize) {
+        let kept: usize = self.objects[..first_object]
+            .iter()
+            .flat_map(|object| &object.artifacts)
+            .map(|artifact| artifact.data.len())
+            .sum();
+        self.heap.truncate(kept);
+        for artifact in self.objects[first_object..]
+            .iter()
+            .flat_map(|object| &object.artifacts)
+        {
+            self.heap.extend(&artifact.data);
+        }
+        let row = kept / ROW_WORDS;
+        self.dirty_row = Some(self.dirty_row.map_or(row, |dirty| dirty.min(row)));
+
+        self.quads.clear();
+        for artifact in self.objects.iter().flat_map(|object| &object.artifacts) {
+            self.quads.extend(&artifact.quads);
+        }
+        self.rebuild_draws();
+    }
+
+    fn rebuild_draws(&mut self) {
+        self.draws.clear();
+        let mut base = 0;
+        let mut first_quad = 0;
+        for object in &self.objects {
+            for (item, artifact) in object.items.iter().zip(&object.artifacts) {
+                let sections = artifact.sections;
+                let color = premultiply(item.color);
+                let stats = artifact.stats;
+                self.draws.extend([
+                    f64::from(object.id),
+                    f64::from(base + sections.rows),
+                    f64::from(base + sections.strips),
+                    f64::from(base + sections.alphas),
+                    f64::from(base + sections.tiles),
+                    f64::from(base + sections.segments),
+                    f64::from(artifact.cols),
+                    f64::from(artifact.rows),
+                    f64::from(first_quad),
+                    f64::from(stats.band_quads),
+                    f64::from(stats.fill_quads),
+                    artifact.scale,
+                    artifact.origin[0],
+                    artifact.origin[1],
+                    object.position[0],
+                    object.position[1],
+                    f64::from(color[0]),
+                    f64::from(color[1]),
+                    f64::from(color[2]),
+                    f64::from(color[3]),
+                    f64::from(u8::from(artifact.even_odd)),
+                ]);
+                base += sections.end;
+                first_quad += stats.band_quads + stats.fill_quads;
+            }
+        }
+        debug_assert_eq!(base as usize * 4, self.heap.len(), "draws cover the heap");
+    }
+
+    /// The first data texture row that changed since the last call to [`Self::take_heap_rows`].
+    pub fn dirty_row(&self) -> Option<usize> {
+        self.dirty_row
+    }
+
+    /// The number of data texture rows in use.
+    pub fn heap_rows(&self) -> usize {
+        self.heap.len().div_ceil(ROW_WORDS)
+    }
+
+    /// The words of the data texture from `first_row` to the last row in use, and mark the heap
+    /// as uploaded.
+    pub fn take_heap_rows(&mut self, first_row: usize) -> Vec<u32> {
+        self.dirty_row = None;
+        let start = (first_row * ROW_WORDS).min(self.heap.len());
+        let mut words = self.heap[start..].to_vec();
+        words.resize(words.len().next_multiple_of(ROW_WORDS), 0);
+        words
+    }
+
+    /// The quads of all artifacts, as `[x0, x1, row, kind]` in tiles.
+    pub fn quads(&self) -> &[u16] {
+        &self.quads
+    }
+
+    /// The draw list. See [`DRAW_STRIDE`].
+    pub fn draws(&self) -> &[f64] {
+        &self.draws
+    }
+
+    /// Generate the reference strips for a viewport of `width` by `height` pixels.
+    ///
+    /// The view maps world coordinates to pixels as `p * view_scale + (view_x, view_y)`.
+    pub fn build_reference(
+        &mut self,
+        view_x: f64,
+        view_y: f64,
+        view_scale: f64,
+        width: u16,
+        height: u16,
+        source: ReferenceSource,
+    ) {
+        self.reference.begin(width, height);
+        for object in &self.objects {
+            for (item, artifact) in object.items.iter().zip(&object.artifacts) {
+                let color = u32::from_le_bytes(premultiply(item.color));
+                if source == ReferenceSource::BakedLines {
+                    let zoom = view_scale / artifact.scale;
+                    let offset = [
+                        view_x + view_scale * object.position[0] + zoom * artifact.origin[0],
+                        view_y + view_scale * object.position[1] + zoom * artifact.origin[1],
+                    ];
+                    self.reference.add_lines(
+                        &mut self.raster,
+                        &artifact.lines,
+                        zoom,
+                        offset,
+                        fill_rule(item),
+                        color,
+                    );
+                } else {
+                    let transform = Affine::translate((view_x, view_y))
+                        * Affine::scale(view_scale)
+                        * Affine::translate((object.position[0], object.position[1]));
+                    let detail = if source == ReferenceSource::FinePath {
+                        FINE_DETAIL
+                    } else {
+                        1.
+                    };
+                    self.reference
+                        .add_item(&mut self.raster, item, transform, detail, color);
+                }
+            }
+        }
+    }
+
+    /// The strip instances of the last reference frame.
+    pub fn reference_instances(&self) -> &[u32] {
+        &self.reference.instances
+    }
+
+    /// The coverage of the last reference frame, padded to whole data texture rows.
+    pub fn reference_alphas(&self) -> Vec<u32> {
+        let mut words: Vec<u32> = self.reference.alpha_words().collect();
+        words.resize(words.len().max(1).next_multiple_of(ROW_WORDS), 0);
+        words
+    }
+
+    /// The objects as a JSON array, bottom-most first.
+    pub fn objects_json(&self) -> String {
+        let mut json = String::from("[");
+        for (i, object) in self.objects.iter().enumerate() {
+            let mut stats = Stats::default();
+            let mut data_bytes = 0;
+            let mut scale = 0_f64;
+            for artifact in &object.artifacts {
+                let s = artifact.stats;
+                stats.lines += s.lines;
+                stats.strips += s.strips;
+                stats.alpha_bytes += s.alpha_bytes;
+                stats.tiles += s.tiles;
+                stats.segments += s.segments;
+                stats.band_quads += s.band_quads;
+                stats.fill_quads += s.fill_quads;
+                data_bytes += artifact.data.len() * 4;
+                scale = scale.max(artifact.scale);
+            }
+            let [x, y] = object.position;
+            let bbox = object.bbox;
+            if i > 0 {
+                json.push(',');
+            }
+            write!(
+                json,
+                r#"{{"id":{},"shape":"{}","name":"{}","x":{x},"y":{y},"bbox":[{},{},{},{}],"paths":{},"bakeScale":{scale},"lines":{},"strips":{},"alphaBytes":{},"tiles":{},"segments":{},"bandQuads":{},"fillQuads":{},"dataBytes":{data_bytes}}}"#,
+                object.id,
+                object.shape.id,
+                object.shape.name,
+                bbox.x0 + x,
+                bbox.y0 + y,
+                bbox.x1 + x,
+                bbox.y1 + y,
+                object.items.len(),
+                stats.lines,
+                stats.strips,
+                stats.alpha_bytes,
+                stats.tiles,
+                stats.segments,
+                stats.band_quads,
+                stats.fill_quads,
+            )
+            .expect("writing to a string cannot fail");
+        }
+        json.push(']');
+        json
+    }
+}
+
+/// The palette as a JSON array, with SVG path data for drawing previews.
+pub fn palette_json() -> String {
+    let mut raster = Rasterizer::new();
+    let mut json = String::from("[");
+    for (i, shape) in shapes::PALETTE.iter().enumerate() {
+        let items = shape.build();
+        let bbox = items
+            .iter()
+            .map(|item| raster.bounding_box(item))
+            .reduce(|a, b| a.union(b))
+            .unwrap_or_default();
+        if i > 0 {
+            json.push(',');
+        }
+        write!(
+            json,
+            r#"{{"id":"{}","name":"{}","hint":"{}","bbox":[{},{},{},{}],"paths":["#,
+            shape.id, shape.name, shape.hint, bbox.x0, bbox.y0, bbox.x1, bbox.y1,
+        )
+        .expect("writing to a string cannot fail");
+        for (j, item) in items.iter().enumerate() {
+            let [r, g, b, a] = item.color;
+            let (rule, stroke) = match &item.style {
+                Style::Fill(rule) => (fill_rule_name(*rule), 0.),
+                Style::Stroke(stroke) => ("nonzero", stroke.width),
+            };
+            if j > 0 {
+                json.push(',');
+            }
+            write!(
+                json,
+                r#"{{"d":"{}","color":"rgba({r},{g},{b},{})","rule":"{rule}","stroke":{stroke}}}"#,
+                (item.transform * &item.path).to_svg(),
+                f64::from(a) / 255.,
+            )
+            .expect("writing to a string cannot fail");
+        }
+        json.push_str("]}");
+    }
+    json.push(']');
+    json
+}
+
+fn fill_rule_name(rule: vello_common::peniko::Fill) -> &'static str {
+    match rule {
+        vello_common::peniko::Fill::NonZero => "nonzero",
+        vello_common::peniko::Fill::EvenOdd => "evenodd",
+    }
+}
+
+/// Difference statistics of two RGBA8 images of equal size.
+///
+/// Returns the largest channel difference, the mean channel difference, the fractions of pixels
+/// whose largest channel difference exceeds 1 and 8, and the PSNR in dB (infinite for identical
+/// images).
+pub fn compare(a: &[u8], b: &[u8]) -> [f64; 5] {
+    let mut max = 0_u32;
+    let mut sum = 0_u64;
+    let mut sum_squares = 0_u64;
+    let (mut above_1, mut above_8) = (0_u64, 0_u64);
+    for (pa, pb) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0) {
+        let mut pixel_max = 0;
+        for (&ca, &cb) in pa.iter().zip(pb) {
+            let diff = u32::from(ca.abs_diff(cb));
+            pixel_max = pixel_max.max(diff);
+            sum += u64::from(diff);
+            sum_squares += u64::from(diff * diff);
+        }
+        max = max.max(pixel_max);
+        above_1 += u64::from(pixel_max > 1);
+        above_8 += u64::from(pixel_max > 8);
+    }
+    let pixels = (a.len() / 4).max(1) as f64;
+    let mse = sum_squares as f64 / (pixels * 4.);
+    let psnr = if mse == 0. {
+        f64::INFINITY
+    } else {
+        10. * (255. * 255. / mse).log10()
+    };
+    [
+        f64::from(max),
+        sum as f64 / (pixels * 4.),
+        above_1 as f64 / pixels,
+        above_8 as f64 / pixels,
+        psnr,
+    ]
+}
