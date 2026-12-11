@@ -1,0 +1,67 @@
+# Vello Playground
+
+A browser playground, in the spirit of [Shadertoy](https://www.shadertoy.com), for drawing 2D
+vector scenes with [Vello CPU](../vello_cpu). Write a scene on the left and see it rendered on the
+right as you type. It is deployed with the other web demos at
+<https://linebender.org/vello/playground/>.
+
+## Writing scenes
+
+Scenes are written in [Rhai](https://rhai.rs), a scripting language with Rust-like syntax, against
+an API that mirrors Vello's Rust API:
+
+```rust
+let center = Point::new(width / 2.0, height / 2.0);
+for i in 0..12 {
+    let angle = i as f64 / 12.0 * TAU + time;
+    ctx.set_paint(Color::hsl(i as f64 * 30.0, 0.75, 0.6));
+    ctx.fill_path(&Circle::new(center + Vec2::from_angle(angle) * 100.0, 16.0));
+}
+```
+
+The script runs from the top every frame, with `ctx` (the render context), `width`, `height`,
+`time`, `frame`, `mouse` and `mouse_down` in scope. Common Rust syntax that Rhai lacks, such as
+`let mut`, references, type annotations, tuples and `as` casts, is rewritten into Rhai before the
+script is compiled, keeping lines and columns intact so that errors point at the right place.
+The Docs button in the playground lists the whole API with runnable snippets.
+
+Uploaded images get an ID, shown in the Images panel, which scripts use as `Image::new(id)`.
+Image 0 is a bundled photo. Uploads are kept in the browser's IndexedDB; shared links contain only
+the code.
+
+## Running locally
+
+The build needs the `wasm32-unknown-unknown` target and the `wasm-bindgen` CLI version from
+`Cargo.lock`:
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.115 --locked --force
+```
+
+Then build and serve:
+
+```sh
+vello_playground/build.sh --serve
+# open http://localhost:8000/
+```
+
+The script builds this crate for `wasm32-unknown-unknown` with `simd128`, runs `wasm-bindgen`,
+and copies `web/` and the bundled image into `$CARGO_TARGET_DIR/vello_playground_web` (default
+`target/vello_playground_web`). Options: `--profile dev|release`, `--port <port>`; set
+`WASM_BINDGEN` to use a CLI that is not on `PATH`.
+
+The scripting engine also runs natively, which is how its tests run:
+
+```sh
+cargo test -p vello_playground
+```
+
+## Layout
+
+- `src/` is the engine: `rustish.rs` rewrites Rust syntax into Rhai, `api.rs` registers the Vello
+  API, `canvas.rs` wraps the Vello CPU render context with the limits that keep scripts from
+  hanging or crashing the page, and `web.rs` holds the `wasm-bindgen` bindings.
+- `scripts/` holds the bundled examples.
+- `web/` is the front end, plain ES modules with no build step. Scripts run and render in a Web
+  Worker (`worker.js`), which the page replaces if it crashes or takes too long.

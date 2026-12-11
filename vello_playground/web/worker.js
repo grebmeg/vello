@@ -1,0 +1,66 @@
+// Copyright 2026 the Vello Authors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+// Runs scripts and renders them off the main thread, so that a slow script never freezes the
+// page. After a panic the module is in an unknown state, so the page replaces the worker.
+
+import init, { WasmPlayground, examples } from './pkg/vello_playground.js';
+
+let panicMessage = null;
+self.velloPlaygroundPanic = (message) => {
+  panicMessage = message;
+};
+
+let playground = null;
+
+function crash(error) {
+  self.postMessage({ type: 'crash', message: panicMessage ?? String(error) });
+  playground = null;
+}
+
+const handlers = {
+  image({ id, width, height, rgba }) {
+    try {
+      playground.add_image(id, width, height, new Uint8Array(rgba));
+      self.postMessage({ type: 'image', id });
+    } catch (error) {
+      if (panicMessage) return crash(error);
+      self.postMessage({ type: 'image', id, error: String(error.message ?? error) });
+    }
+  },
+  removeImage({ id }) {
+    playground.remove_image(id);
+  },
+  frame({ seq, source, width, height, pixelRatio, time, frame, mouseX, mouseY, mouseDown }) {
+    const t0 = performance.now();
+    const result = playground.run(source, width, height, pixelRatio, time, frame, mouseX, mouseY, mouseDown);
+    const t1 = performance.now();
+    let pixels = null;
+    if (result.ok) pixels = playground.render();
+    const t2 = performance.now();
+    const message = { type: 'frame', seq, result, width, height, scriptMs: t1 - t0, renderMs: t2 - t1 };
+    if (pixels) {
+      message.pixels = pixels.buffer;
+      self.postMessage(message, [pixels.buffer]);
+    } else {
+      self.postMessage(message);
+    }
+  },
+};
+
+self.onmessage = (event) => {
+  if (!playground) return;
+  try {
+    handlers[event.data.type](event.data);
+  } catch (error) {
+    crash(error);
+  }
+};
+
+try {
+  await init();
+  playground = new WasmPlayground();
+  self.postMessage({ type: 'ready', examples: examples() });
+} catch (error) {
+  self.postMessage({ type: 'crash', message: `could not load the playground: ${error}` });
+}
