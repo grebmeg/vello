@@ -59,7 +59,12 @@ async function cleanUp() {
     const exited = new Promise((resolve) => chrome.on('exit', resolve));
     chrome.kill();
     await exited;
-    rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+    try {
+        // Chrome's child processes can still be writing to the profile.
+        rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    } catch (error) {
+        console.error(`Could not remove ${profile}: ${error.message}`);
+    }
 }
 
 const browserUrl = await new Promise((resolve, reject) => {
