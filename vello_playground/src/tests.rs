@@ -122,6 +122,32 @@ fn draws_uploaded_images() {
 }
 
 #[test]
+fn reports_the_images_each_frame_uses() {
+    let mut playground = Playground::new();
+    for id in [1, 2, 5] {
+        playground
+            .add_image(id, 1, 1, vec![255, 0, 0, 255])
+            .unwrap();
+    }
+    let script = "for id in [5, frame + 1, 5] { ctx.draw_image(id, 0.0, 0.0); }";
+    let used = |playground: &mut Playground, frame| {
+        let inputs = FrameInputs {
+            frame,
+            ..FrameInputs::new(SIZE, SIZE)
+        };
+        playground.run(script, &inputs).unwrap().images
+    };
+    assert_eq!(used(&mut playground, 0), [1, 5]);
+    assert_eq!(used(&mut playground, 1), [2, 5]);
+    assert!(
+        run("ctx.fill_rect(&Rect::new(0.0, 0.0, 1.0, 1.0));")
+            .unwrap()
+            .images
+            .is_empty()
+    );
+}
+
+#[test]
 fn reports_missing_images() {
     let e = error("let image = Image::new(3);");
     assert!(e.message.contains("no image with ID 3"), "{}", e.message);

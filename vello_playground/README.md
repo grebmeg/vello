@@ -26,8 +26,12 @@ script is compiled, keeping lines and columns intact so that errors point at the
 The Docs button in the playground lists the whole API with runnable snippets.
 
 Uploaded images get an ID, shown in the Images panel, which scripts use as `Image::new(id)`.
-Image 0 is a bundled photo. Uploads are kept in the browser's IndexedDB; shared links contain only
-the code.
+Image 0 is a bundled photo. Uploads are kept in the browser's IndexedDB.
+
+Share copies a link that reproduces the frame on screen: the code, the uploaded images it draws,
+the canvas size and pixel ratio, the time, the frame number and the mouse. Everything is
+compressed into the URL fragment, so nothing is uploaded anywhere. Opening the link renders at the
+shared size until you click the size in the preview bar.
 
 ## Running locally
 

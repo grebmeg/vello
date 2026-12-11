@@ -161,6 +161,8 @@ pub struct FrameInfo {
     pub output: Vec<String>,
     /// Problems that did not stop the script, such as layers that were never popped.
     pub warnings: Vec<String>,
+    /// The IDs of the uploaded images that the script looked up, in increasing order.
+    pub images: Vec<i64>,
 }
 
 /// An error that stopped a script from compiling or running.
@@ -304,7 +306,7 @@ impl Playground {
             height,
             PixelMetadata::new(ImageAlphaType::Alpha, true),
         );
-        self.images.borrow_mut().insert(
+        self.images.borrow_mut().entries.insert(
             id,
             ImageEntry {
                 source: ImageSource::Pixmap(Arc::new(pixmap)),
@@ -317,12 +319,12 @@ impl Playground {
 
     /// Removes the image with ID `id`, returning whether there was one.
     pub fn remove_image(&mut self, id: i64) -> bool {
-        self.images.borrow_mut().remove(&id).is_some()
+        self.images.borrow_mut().entries.remove(&id).is_some()
     }
 
     /// Returns the IDs of the images that scripts can draw, in increasing order.
     pub fn image_ids(&self) -> Vec<i64> {
-        let mut ids: Vec<_> = self.images.borrow().keys().copied().collect();
+        let mut ids: Vec<_> = self.images.borrow().entries.keys().copied().collect();
         ids.sort_unstable();
         ids
     }
@@ -333,6 +335,7 @@ impl Playground {
     /// incomplete; call [`render`](Self::render) only after a successful run.
     pub fn run(&mut self, source: &str, inputs: &FrameInputs) -> Result<FrameInfo, ScriptError> {
         self.output.borrow_mut().clear();
+        self.images.borrow_mut().used.clear();
         let ast = match &self.compiled {
             Some(compiled) if compiled.source == source => &compiled.ast,
             _ => {
@@ -370,6 +373,7 @@ impl Playground {
             draw_calls: canvas.draw_calls,
             output,
             warnings: canvas.warnings.clone(),
+            images: self.images.borrow().used.iter().copied().collect(),
         })
     }
 

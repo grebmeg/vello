@@ -8,7 +8,7 @@
 //! point or a tuple, scripts can also pass the coordinates as separate arguments.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use rhai::{
@@ -42,7 +42,14 @@ pub(crate) struct ImageEntry {
     pub(crate) height: u16,
 }
 
-pub(crate) type Images = Rc<RefCell<HashMap<i64, ImageEntry>>>;
+/// The uploaded images, and the IDs that scripts have looked up since `used` was last cleared.
+#[derive(Debug, Default)]
+pub(crate) struct ImageStore {
+    pub(crate) entries: HashMap<i64, ImageEntry>,
+    pub(crate) used: BTreeSet<i64>,
+}
+
+pub(crate) type Images = Rc<RefCell<ImageStore>>;
 
 /// Lines printed by the script during the current frame.
 pub(crate) type Output = Rc<RefCell<Vec<String>>>;
@@ -1138,9 +1145,9 @@ fn image_placement(image: &ImagePaint, at: &Dynamic) -> Res<Affine> {
 }
 
 fn lookup_image(images: &Images, id: i64) -> Res<ImagePaint> {
-    let images = images.borrow();
-    let Some(entry) = images.get(&id) else {
-        let mut ids: Vec<_> = images.keys().copied().collect();
+    let store = &mut *images.borrow_mut();
+    let Some(entry) = store.entries.get(&id) else {
+        let mut ids: Vec<_> = store.entries.keys().copied().collect();
         ids.sort_unstable();
         return error(if ids.is_empty() {
             format!("there is no image with ID {id}; upload an image in the Images panel first")
@@ -1148,6 +1155,7 @@ fn lookup_image(images: &Images, id: i64) -> Res<ImagePaint> {
             format!("there is no image with ID {id}; the uploaded images have IDs {ids:?}")
         });
     };
+    store.used.insert(id);
     Ok(ImagePaint {
         id,
         brush: Image {

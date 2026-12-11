@@ -424,6 +424,10 @@ button.icon {
   touch-action: none;
 }
 
+#canvas.pixelated {
+  image-rendering: pixelated;
+}
+
 #canvas.stale {
   filter: grayscale(0.6) brightness(0.6);
   transition: filter 0.3s;
@@ -484,6 +488,19 @@ button.icon {
 
 .clock {
   min-width: 70px;
+}
+
+button.chip {
+  height: 24px;
+  padding: 0 8px;
+  border-color: var(--accent-2);
+  font: 12px var(--mono);
+}
+
+button.chip::after {
+  content: "×";
+  color: var(--muted);
+  font-size: 14px;
 }
 
 /* Console and images */

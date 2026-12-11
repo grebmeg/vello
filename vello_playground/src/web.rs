@@ -70,7 +70,7 @@ impl WasmPlayground {
 
     /// Runs `source` for one frame and returns an object describing the result.
     ///
-    /// On success, the object has `ok: true`, `draw_calls`, `output` and `warnings`. On failure,
+    /// On success, the object has `ok: true`, `draw_calls`, `output`, `warnings` and `images`. On failure,
     /// it has `ok: false`, `message`, `hint`, `line`, `column` and `output`; the missing values
     /// are `undefined`. Both also have `animated` and `interactive`; see [`ScriptInputs`].
     #[expect(
@@ -106,6 +106,12 @@ impl WasmPlayground {
                 set(&result, "draw_calls", info.draw_calls as f64);
                 set(&result, "output", strings(&info.output));
                 set(&result, "warnings", strings(&info.warnings));
+                let images: Array = info
+                    .images
+                    .iter()
+                    .map(|&id| JsValue::from(id as f64))
+                    .collect();
+                set(&result, "images", images);
             }
             Err(e) => {
                 set(&result, "ok", false);

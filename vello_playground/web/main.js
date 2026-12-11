@@ -16,6 +16,11 @@ const WATCHDOG_MS = 8000;
 /** Uploaded images are scaled down to fit in this many pixels on each side. */
 const MAX_IMAGE_SIDE = 4096;
 const LIVE_DELAY_MS = 250;
+/** Browsers accept URLs of about 2 MB; images are compressed, then left out, to stay below this. */
+const MAX_LINK_LENGTH = 1 << 20;
+const SCENE_VERSION = 1;
+/** The largest render target side that the playground accepts, in pixels. */
+const MAX_SIDE = 8192;
 const BUNDLED_IMAGE = { id: 0, name: 'splash-flower.jpg', url: 'splash-flower.jpg' };
 
 const $ = (id) => document.getElementById(id);
@@ -43,12 +48,19 @@ const state = {
   error: null,
   /** Frames wait for the stored images, so that scripts using them don't fail at first. */
   imagesLoaded: false,
-  /** @type {Map<number, {id, name, width, height, rgba: Uint8ClampedArray, url, bundled}>} */
+  /** @type {Map<number, {id, name, width, height, rgba: Uint8ClampedArray, blob, url, bundled}>} */
   images: new Map(),
   nextImageId: 1,
   fps: 0,
   lastFrameAt: 0,
   consoleKey: '',
+  /** The inputs of the frame on screen, which share links reproduce. */
+  shown: null,
+  /** The IDs of the uploaded images that frames of `usedImagesSource` have drawn. */
+  usedImages: new Set(),
+  usedImagesSource: '',
+  /** A render size from a shared link, used instead of the preview's size until it is cleared. */
+  fixedSize: null,
 };
 
 // Editor
@@ -152,6 +164,7 @@ function time() {
 }
 
 function canvasSize() {
+  if (state.fixedSize) return state.fixedSize;
   const ratio = window.devicePixelRatio || 1;
   const rect = canvasArea.getBoundingClientRect();
   return {
@@ -171,17 +184,7 @@ function tick() {
   state.needsFrame = false;
 
   const { width, height, ratio } = canvasSize();
-  const seq = ++state.seq;
-  state.inFlight = {
-    seq,
-    watchdog: setTimeout(
-      () => replaceWorker(`the scene took longer than ${WATCHDOG_MS / 1000} s to draw, so it was stopped`),
-      WATCHDOG_MS,
-    ),
-  };
-  state.worker.postMessage({
-    type: 'frame',
-    seq,
+  const inputs = {
     source: state.runSource,
     width,
     height,
@@ -191,24 +194,39 @@ function tick() {
     mouseX: state.pointer.x,
     mouseY: state.pointer.y,
     mouseDown: state.pointer.down,
-  });
+  };
+  const seq = ++state.seq;
+  state.inFlight = {
+    seq,
+    inputs,
+    watchdog: setTimeout(
+      () => replaceWorker(`the scene took longer than ${WATCHDOG_MS / 1000} s to draw, so it was stopped`),
+      WATCHDOG_MS,
+    ),
+  };
+  state.worker.postMessage({ type: 'frame', seq, ...inputs });
 }
 
 function onFrame({ seq, result, pixels, width, height, scriptMs, renderMs }) {
   if (!state.inFlight || seq !== state.inFlight.seq) return;
   clearTimeout(state.inFlight.watchdog);
+  const { inputs } = state.inFlight;
   state.inFlight = null;
   state.inputs = { animated: result.animated, interactive: result.interactive };
 
   if (result.ok) {
     state.frame += 1;
+    state.shown = inputs;
+    if (state.usedImagesSource !== inputs.source) {
+      state.usedImagesSource = inputs.source;
+      state.usedImages.clear();
+    }
+    for (const id of result.images) state.usedImages.add(id);
     if (canvas.width !== width || canvas.height !== height) {
       canvas.width = width;
       canvas.height = height;
     }
-    const ratio = window.devicePixelRatio || 1;
-    canvas.style.width = `${width / ratio}px`;
-    canvas.style.height = `${height / ratio}px`;
+    layoutCanvas();
     context2d.putImageData(new ImageData(new Uint8ClampedArray(pixels), width, height), 0, 0);
     canvas.classList.remove('stale');
     clearError();
@@ -231,6 +249,31 @@ function onFrame({ seq, result, pixels, width, height, scriptMs, renderMs }) {
     showConsole(result.output, [], result);
   }
 }
+
+/**
+ * Sizes the canvas in CSS pixels. A fixed size from a shared link keeps the size it had for the
+ * sender, scaled down if it doesn't fit, and shows its pixels unsmoothed when they are enlarged.
+ */
+function layoutCanvas() {
+  const ratio = window.devicePixelRatio || 1;
+  const sceneRatio = state.fixedSize?.ratio ?? ratio;
+  const area = canvasArea.getBoundingClientRect();
+  const width = canvas.width / sceneRatio;
+  const height = canvas.height / sceneRatio;
+  const scale = state.fixedSize ? Math.min(1, area.width / width, area.height / height) : 1;
+  canvas.style.width = `${width * scale}px`;
+  canvas.style.height = `${height * scale}px`;
+  canvas.classList.toggle('pixelated', width * scale * ratio > canvas.width * 1.01);
+}
+
+function setFixedSize(size) {
+  state.fixedSize = size;
+  const chip = $('fixed-size');
+  chip.hidden = !size;
+  if (size) chip.textContent = `${size.width}×${size.height} @${Number(size.ratio.toFixed(2))}x`;
+  state.needsFrame = true;
+}
+$('fixed-size').addEventListener('click', () => setFixedSize(null));
 
 // Errors and the console
 
@@ -350,8 +393,12 @@ $('download').addEventListener('click', () => {
 
 function updatePointer(event) {
   const rect = canvas.getBoundingClientRect();
-  state.pointer.x = event.clientX - rect.left;
-  state.pointer.y = event.clientY - rect.top;
+  // Scripts see the pointer in scene units, which differ from CSS pixels when a fixed size from
+  // a shared link is scaled to fit or uses another pixel ratio.
+  const shown = state.shown;
+  const units = shown && rect.width > 0 ? shown.width / shown.pixelRatio / rect.width : 1;
+  state.pointer.x = (event.clientX - rect.left) * units;
+  state.pointer.y = (event.clientY - rect.top) * units;
   state.pointer.down = (event.buttons & 1) === 1;
   if (state.inputs.interactive) state.needsFrame = true;
 }
@@ -363,7 +410,8 @@ canvas.addEventListener('pointerdown', (e) => {
 canvas.addEventListener('pointerup', updatePointer);
 
 new ResizeObserver(() => {
-  state.needsFrame = true;
+  if (state.fixedSize) layoutCanvas();
+  else state.needsFrame = true;
 }).observe(canvasArea);
 matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`).addEventListener('change', () => {
   state.needsFrame = true;
@@ -409,45 +457,230 @@ $('examples').addEventListener('change', (e) => {
 
 // Sharing
 
-async function encodeSource(source) {
-  const bytes = new TextEncoder().encode(source);
-  const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate-raw'));
-  const compressed = new Uint8Array(await new Response(stream).arrayBuffer());
+// A share link ends in `#scene=` and the scene, compressed with raw deflate and encoded as
+// base64url. The scene is a little-endian u32 with the length of a JSON header, the header, and
+// then the bytes of each image that the header lists, in order.
+
+function toBase64Url(bytes) {
   let binary = '';
-  for (const byte of compressed) binary += String.fromCharCode(byte);
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-async function decodeSource(encoded) {
-  const binary = atob(encoded.replace(/-/g, '+').replace(/_/g, '/'));
-  const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
-  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-  return new Response(stream).text();
+function fromBase64Url(text) {
+  return Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+}
+
+async function pipe(blob, stream) {
+  return new Uint8Array(await new Response(blob.stream().pipeThrough(stream)).arrayBuffer());
+}
+
+/** Encodes `scene` and the image `files` (`{ id, name, blob }`) that it draws. */
+async function encodeScene(scene, files) {
+  const header = new TextEncoder().encode(JSON.stringify({
+    ...scene,
+    images: files.map(({ id, name, blob }) => ({ id, name, type: blob.type, size: blob.size })),
+  }));
+  const length = new Uint8Array(4);
+  new DataView(length.buffer).setUint32(0, header.length, true);
+  const blob = new Blob([length, header, ...files.map((file) => file.blob)]);
+  return toBase64Url(await pipe(blob, new CompressionStream('deflate-raw')));
+}
+
+async function decodeScene(encoded) {
+  const bytes = await pipe(new Blob([fromBase64Url(encoded)]), new DecompressionStream('deflate-raw'));
+  const length = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, true);
+  const scene = JSON.parse(new TextDecoder().decode(bytes.subarray(4, 4 + length)));
+  if (scene.v !== SCENE_VERSION || typeof scene.code !== 'string') throw new Error('unsupported scene');
+  let offset = 4 + length;
+  const images = [];
+  for (const { id, name, type, size } of Array.isArray(scene.images) ? scene.images : []) {
+    const valid = Number.isSafeInteger(id) && id > 0 && Number.isSafeInteger(size) && size >= 0;
+    if (!valid || offset + size > bytes.length) throw new Error('damaged image');
+    const blob = new Blob([bytes.subarray(offset, offset + size)], { type: String(type) });
+    images.push({ id, name: String(name), blob });
+    offset += size;
+  }
+  return { ...scene, images };
+}
+
+/** Re-encodes an image as lossy WebP at the same size, or returns null if the browser can't. */
+async function compressImage(image, quality) {
+  const surface = new OffscreenCanvas(image.width, image.height);
+  surface.getContext('2d').putImageData(new ImageData(image.rgba, image.width, image.height), 0, 0);
+  const blob = await surface.convertToBlob({ type: 'image/webp', quality });
+  return blob.type === 'image/webp' ? blob : null;
+}
+
+const listIds = (noun, ids) => `${noun}${ids.length > 1 ? 's' : ''} ${ids.join(', ')}`;
+
+/**
+ * Builds a link that reproduces the frame on screen, with the uploaded images it draws. Images
+ * that would make the link too long are compressed, and then left out, which `notes` explains.
+ */
+async function shareLink() {
+  const scene = { v: SCENE_VERSION, code: editor.value };
+  const shown = state.shown;
+  if (shown) {
+    Object.assign(scene, {
+      width: shown.width,
+      height: shown.height,
+      pixelRatio: shown.pixelRatio,
+      time: shown.time,
+      frame: shown.frame,
+      mouse: [shown.mouseX, shown.mouseY, shown.mouseDown],
+      paused: !state.playing,
+    });
+  }
+  // Until the code in the editor has drawn a frame, the images it uses are unknown.
+  const ids = state.usedImagesSource === editor.value ? state.usedImages : state.images.keys();
+  let files = [...ids]
+    .sort((a, b) => a - b)
+    .map((id) => state.images.get(id))
+    .filter((image) => image && !image.bundled)
+    .map((image) => ({ id: image.id, name: image.name, blob: image.blob, image }));
+
+  const base = `${location.origin}${location.pathname}#scene=`;
+  let encoded = await encodeScene(scene, files);
+  const fits = () => base.length + encoded.length <= MAX_LINK_LENGTH;
+  const notes = [];
+  if (!fits()) {
+    for (const quality of [0.9, 0.75, 0.5]) {
+      files = await Promise.all(files.map(async (file) => {
+        const smaller = await compressImage(file.image, quality);
+        return smaller && smaller.size < file.blob.size ? { ...file, blob: smaller } : file;
+      }));
+      encoded = await encodeScene(scene, files);
+      if (fits()) break;
+    }
+    const dropped = [];
+    while (!fits() && files.length > 0) {
+      const largest = files.reduce((a, b) => (b.blob.size > a.blob.size ? b : a));
+      files = files.filter((file) => file !== largest);
+      dropped.push(largest.id);
+      encoded = await encodeScene(scene, files);
+    }
+    const compressed = files.filter((file) => file.blob !== file.image.blob).map((file) => file.id);
+    if (compressed.length) {
+      notes.push(`${listIds('Image', compressed)} ${compressed.length > 1 ? 'were' : 'was'} compressed to fit, so pixels may differ slightly.`);
+    }
+    if (dropped.length) {
+      notes.push(`${listIds('Image', dropped.sort((a, b) => a - b))} ${dropped.length > 1 ? 'are' : 'is'} too large to include.`);
+    }
+  }
+  return { url: base + encoded, imageIds: files.map((file) => file.id), notes };
 }
 
 $('share').addEventListener('click', async () => {
-  const url = `${location.origin}${location.pathname}#code=${await encodeSource(editor.value)}`;
+  const { url, imageIds, notes } = await shareLink();
   history.replaceState(null, '', url);
-  const usesUploads = [...state.images.values()].some((image) => !image.bundled);
-  const note = usesUploads ? ' Uploaded images are not included.' : '';
+  const size = url.length < 1024 ? `${url.length} characters` : `${Math.round(url.length / 1024)} KB`;
+  const details = imageIds.length ? `${size}, with ${listIds('image', imageIds)}` : size;
+  const note = notes.length ? ` ${notes.join(' ')}` : '';
   try {
     await navigator.clipboard.writeText(url);
-    toast(`Link copied to the clipboard.${note}`);
+    toast(`Link copied to the clipboard (${details}).${note}`);
   } catch {
-    toast(`Copy the link from the address bar.${note}`);
+    toast(`Copy the link from the address bar (${details}).${note}`);
   }
 });
 
-async function initialSource() {
-  const code = new URLSearchParams(location.hash.slice(1)).get('code');
-  if (code) {
-    try {
-      return await decodeSource(code);
-    } catch {
-      toast('The shared link is damaged, so your last code was opened instead.');
-    }
+/** Reads the scene from the link that opened the page, if there is one. */
+async function sharedScene() {
+  const encoded = new URLSearchParams(location.hash.slice(1)).get('scene');
+  if (!encoded) return null;
+  try {
+    return await decodeScene(encoded);
+  } catch {
+    toast('The shared link is damaged, so it could not be opened.');
+    return null;
   }
-  return localStorage.getItem(SOURCE_KEY) ?? '';
+}
+
+/** Renders the next frames with the size, time, frame number and mouse of a shared scene. */
+function applySharedInputs(scene) {
+  const number = (value, fallback) => (Number.isFinite(value) ? value : fallback);
+  const side = (value) => Number.isInteger(value) && value >= 1 && value <= MAX_SIDE;
+  const ratio = Math.min(8, Math.max(0.1, number(scene.pixelRatio, 1)));
+  const sized = side(scene.width) && side(scene.height);
+  setFixedSize(sized ? { width: scene.width, height: scene.height, ratio } : null);
+  const t = Math.max(0, number(scene.time, 0));
+  setPlaying(scene.paused !== true);
+  state.clockStart = performance.now() - t * 1000;
+  state.pausedAt = t;
+  state.frame = Math.min(2 ** 32 - 1, Math.max(0, Math.floor(number(scene.frame, 0))));
+  if (Array.isArray(scene.mouse)) {
+    const [x, y, down] = scene.mouse;
+    state.pointer = { x: number(x, 0), y: number(y, 0), down: down === true };
+  }
+}
+
+async function sameBytes(a, b) {
+  if (!a || a.size !== b.size) return false;
+  const [x, y] = await Promise.all([a.arrayBuffer(), b.arrayBuffer()]).then((buffers) =>
+    buffers.map((buffer) => new Uint8Array(buffer)));
+  return x.every((byte, i) => byte === y[i]);
+}
+
+/**
+ * Adds the images of a shared scene with the IDs that its code uses. Stored images with those IDs
+ * move to new IDs, so that nothing is lost.
+ */
+async function addSharedImages(images) {
+  const moved = [];
+  const failed = [];
+  for (const image of images) state.nextImageId = Math.max(state.nextImageId, image.id + 1);
+  for (const { id, name, blob } of images) {
+    const existing = state.images.get(id);
+    if (existing && (await sameBytes(existing.blob, blob))) continue;
+    let decoded;
+    try {
+      decoded = await decodeImage(blob);
+    } catch {
+      failed.push(id);
+      continue;
+    }
+    if (existing) {
+      const newId = state.nextImageId++;
+      state.images.delete(id);
+      addImage({ ...existing, id: newId });
+      imageDb.put({ id: newId, name: existing.name, blob: existing.blob });
+      moved.push([id, newId]);
+    }
+    addImage({ id, name, ...decoded, blob, url: URL.createObjectURL(blob), bundled: false });
+    imageDb.put({ id, name, blob });
+  }
+  return { moved, failed };
+}
+
+/** Opens a share link pasted into a page that is already open. */
+window.addEventListener('hashchange', async () => {
+  const scene = await sharedScene();
+  if (!scene) return;
+  const link = location.href;
+  state.imagesLoaded = false;
+  replaceSource(scene.code);
+  history.replaceState(null, '', link);
+  applySharedInputs(scene);
+  try {
+    toast(describeSharedScene(scene, await addSharedImages(scene.images)));
+  } finally {
+    state.imagesLoaded = true;
+  }
+});
+
+function describeSharedScene(scene, { moved, failed }) {
+  const details = [];
+  if (state.fixedSize) details.push(`at ${state.fixedSize.width}×${state.fixedSize.height}`);
+  if (!state.playing) details.push(`paused at ${state.pausedAt.toFixed(2)} s`);
+  const ids = scene.images.map((image) => image.id).filter((id) => !failed.includes(id));
+  if (ids.length) details.push(`with ${listIds('image', ids)}`);
+  let message = `Opened a shared scene${details.length ? ` ${details.join(', ')}` : ''}.`;
+  for (const [from, to] of moved) message += ` Your image ${from} moved to ID ${to}.`;
+  if (failed.length) message += ` ${listIds('Image', failed)} could not be read.`;
+  return message;
 }
 
 // Images
@@ -511,7 +744,7 @@ async function uploadImages(files) {
       const decoded = await decodeImage(file);
       const id = state.nextImageId++;
       const name = file.name || `pasted-image-${id}.png`;
-      addImage({ id, name, ...decoded, url: URL.createObjectURL(file), bundled: false });
+      addImage({ id, name, ...decoded, blob: file, url: URL.createObjectURL(file), bundled: false });
       imageDb.put({ id, name, blob: file });
       added.push(decoded.scaled ? `${id} (scaled to ${decoded.width}×${decoded.height})` : String(id));
     } catch (error) {
@@ -585,7 +818,14 @@ async function loadImages() {
   await imageDb.open();
   for (const record of (await imageDb.all()) ?? []) {
     try {
-      addImage({ id: record.id, name: record.name, ...(await decodeImage(record.blob)), url: URL.createObjectURL(record.blob), bundled: false });
+      addImage({
+        id: record.id,
+        name: record.name,
+        ...(await decodeImage(record.blob)),
+        blob: record.blob,
+        url: URL.createObjectURL(record.blob),
+        bundled: false,
+      });
     } catch {
       imageDb.delete(record.id);
     }
@@ -756,16 +996,22 @@ async function copy(text) {
 
 buildDocs();
 renderImages();
-const initial = await initialSource();
+const shared = await sharedScene();
+const initial = shared?.code ?? localStorage.getItem(SOURCE_KEY) ?? '';
 if (initial) {
   editor.value = initial;
   run();
 }
+if (shared) applySharedInputs(shared);
 startWorker();
 requestAnimationFrame(tick);
-loadImages().finally(() => {
-  state.imagesLoaded = true;
-});
+loadImages()
+  .then(async () => {
+    if (shared) toast(describeSharedScene(shared, await addSharedImages(shared.images)));
+  })
+  .finally(() => {
+    state.imagesLoaded = true;
+  });
 
 // Exposed for automated tests of the page.
 window.velloPlayground = { editor, state, run, replaceSource, uploadImages, selectTab };
