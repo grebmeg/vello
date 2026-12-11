@@ -333,7 +333,9 @@ export class Renderer {
         gl.bindVertexArray(this.stripArray);
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, instances.length / 4);
         gl.bindVertexArray(null);
-        return { milliseconds, bytes: instances.byteLength + alphas.byteLength, strips: instances.length / 4 };
+        // The coverage is padded to at least one texture row, even when there is nothing to draw.
+        const bytes = instances.length > 0 ? instances.byteLength + alphas.byteLength : 0;
+        return { milliseconds, bytes, strips: instances.length / 4 };
     }
 
     /** Shows the frames on the canvas. `split` is in device pixels from the left. */

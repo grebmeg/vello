@@ -4,6 +4,7 @@
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <title>Strip transform harness</title>
+        <link rel="icon" href="data:," />
         <link rel="stylesheet" href="style.css" />
     </head>
     <body>
@@ -40,83 +41,87 @@
 
         <main>
             <div id="toolbar">
-                <label title="How the shader turns the baked data into coverage for a screen pixel">
-                    Coverage
-                    <select id="strategy">
-                        <option value="nearest">Nearest (whole-pixel snap)</option>
-                        <option value="bilinear">Bilinear resample</option>
-                        <option value="area">Area resample</option>
-                        <option value="analytic" selected>Analytic (baked lines)</option>
-                    </select>
-                </label>
+                <div>
+                    <label title="How the shader turns the baked data into coverage for a screen pixel">
+                        Coverage
+                        <select id="strategy">
+                            <option value="nearest">Nearest (whole-pixel snap)</option>
+                            <option value="bilinear">Bilinear resample</option>
+                            <option value="area">Area resample</option>
+                            <option value="analytic" selected>Analytic (baked lines)</option>
+                        </select>
+                    </label>
 
-                <label title="When artifacts are generated again. Between bakes, nothing is uploaded.">
-                    Bake
-                    <select id="bake-policy">
-                        <option value="manual" selected>Once (manual)</option>
-                        <option value="levels">Power-of-two levels</option>
-                        <option value="idle">At view scale when idle</option>
-                    </select>
-                </label>
-                <span class="value" title="Reference pixels per world unit of the current artifacts">
-                    @ <output id="bake-scale">1</output>×
-                </span>
-                <button id="rebake" type="button" title="Bake all artifacts again at the current view scale">
-                    Bake now
-                </button>
+                    <label title="When artifacts are generated again. Between bakes, nothing is uploaded.">
+                        Bake
+                        <select id="bake-policy">
+                            <option value="manual" selected>Once (manual)</option>
+                            <option value="levels">Power-of-two levels</option>
+                            <option value="idle">At view scale when idle</option>
+                        </select>
+                    </label>
+                    <span class="value" title="Reference pixels per world unit of the current artifacts">
+                        @ <output id="bake-scale">1</output>×
+                    </span>
+                    <button id="rebake" type="button" title="Bake all artifacts again at the current view scale">
+                        Bake now
+                    </button>
 
-                <span class="separator"></span>
+                    <span class="separator"></span>
 
-                <label title="What the cached frame is compared against">
-                    Reference
-                    <select id="reference">
-                        <option value="path" selected>Path at view transform</option>
-                        <option value="fine">Path, 8× finer flattening</option>
-                        <option value="lines">Baked lines at view transform</option>
-                    </select>
-                </label>
+                    <label title="What the cached frame is compared against">
+                        Reference
+                        <select id="reference">
+                            <option value="path" selected>Path at view transform</option>
+                            <option value="fine">Path, 8× finer flattening</option>
+                            <option value="lines">Baked lines at view transform</option>
+                        </select>
+                    </label>
 
-                <div class="segmented" id="display" role="radiogroup" aria-label="Display">
-                    <button type="button" data-display="cached" class="active">Cached</button>
-                    <button type="button" data-display="reference">Reference</button>
-                    <button type="button" data-display="split">Split</button>
-                    <button type="button" data-display="diff">Diff</button>
-                    <button type="button" data-display="blink">Blink</button>
                 </div>
-                <label title="Multiplier for the difference image">
-                    Gain
-                    <select id="gain">
-                        <option value="1">1×</option>
-                        <option value="8" selected>8×</option>
-                        <option value="32">32×</option>
-                        <option value="255">255×</option>
-                    </select>
-                </label>
 
-                <span class="separator"></span>
+                <div>
+                    <div class="segmented" id="display" role="radiogroup" aria-label="Display">
+                        <button type="button" data-display="cached" class="active">Cached</button>
+                        <button type="button" data-display="reference">Reference</button>
+                        <button type="button" data-display="split">Split</button>
+                        <button type="button" data-display="diff">Diff</button>
+                        <button type="button" data-display="blink">Blink</button>
+                    </div>
+                    <label title="Multiplier for the difference image">
+                        Gain
+                        <select id="gain">
+                            <option value="1">1×</option>
+                            <option value="8" selected>8×</option>
+                            <option value="32">32×</option>
+                            <option value="255">255×</option>
+                        </select>
+                    </label>
+                    <label class="check" title="Tint band quads (sampled) and fill quads (solid). Pauses the metrics.">
+                        <input id="show-quads" type="checkbox" /> Quads
+                    </label>
+                    <label class="check" title="Read both frames back and compare them after every frame">
+                        <input id="metrics" type="checkbox" checked /> Metrics
+                    </label>
+                    <label title="Move the view continuously: a slow pan, or zooming in and out">
+                        Animate
+                        <select id="animate">
+                            <option value="off" selected>Off</option>
+                            <option value="pan">Pan</option>
+                            <option value="zoom">Zoom</option>
+                        </select>
+                    </label>
 
-                <label class="check" title="Tint band quads (sampled) and fill quads (solid)">
-                    <input id="show-quads" type="checkbox" /> Quads
-                </label>
-                <label class="check" title="Read both frames back and compare them after every frame">
-                    <input id="metrics" type="checkbox" checked /> Metrics
-                </label>
-                <label title="Move the view continuously">
-                    Animate
-                    <select id="animate">
-                        <option value="off" selected>Off</option>
-                        <option value="pan">Slow pan</option>
-                        <option value="zoom">Zoom in and out</option>
-                    </select>
-                </label>
-
-                <span class="spacer"></span>
-
-                <label>x <input id="view-x" type="number" step="0.25" /></label>
-                <label>y <input id="view-y" type="number" step="0.25" /></label>
-                <label>scale <input id="view-scale" type="number" step="0.05" min="0.01" /></label>
-                <button id="view-reset" type="button" title="Scale 1 at the origin">1:1</button>
-                <button id="view-fit" type="button" title="Fit all objects">Fit</button>
+                    <span class="group">
+                        <label>x <input id="view-x" type="number" step="0.25" /></label>
+                        <label>y <input id="view-y" type="number" step="0.25" /></label>
+                        <label>scale <input id="view-scale" type="number" step="0.05" min="0.01" /></label>
+                        <button id="view-reset" type="button" title="View at the bake scale, on whole pixels">
+                            1:1
+                        </button>
+                        <button id="view-fit" type="button" title="Fit all objects">Fit</button>
+                    </span>
+                </div>
             </div>
 
             <div id="stage">

@@ -5,9 +5,10 @@ import init, { Harness } from './pkg/strip_transform_harness.js';
 import { Renderer, STRATEGIES } from './renderer.js';
 
 const MIN_VIEW_SCALE = 1 / 32;
-const MAX_VIEW_SCALE = 64;
+const MAX_VIEW_SCALE = 32;
 const MIN_BAKE_SCALE = 1 / 16;
-const MAX_BAKE_SCALE = 32;
+// Baking at the largest view scale keeps `zoom of bake` at or below 1 for every bake policy.
+const MAX_BAKE_SCALE = MAX_VIEW_SCALE;
 // Below this many screen pixels per reference pixel, a pixel's footprint reaches past the one
 // tile margin of the band quads.
 const MIN_ZOOM = 1 / 8;
@@ -139,6 +140,8 @@ let animation = null;
 let lastFrames = null;
 let cursor = null;
 let sweeping = false;
+// What both renderers uploaded since the page loaded.
+const totals = { cachedBytes: 0, cachedUploads: 0, referenceBytes: 0, frames: 0 };
 
 function showError(error) {
     console.error(error);
@@ -155,6 +158,10 @@ function formatBytes(bytes) {
         return `${(bytes / 1024).toFixed(1)} KB`;
     }
     return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function plural(count, noun) {
+    return `${count} ${noun}${count === 1 ? '' : 's'}`;
 }
 
 function formatScale(scale) {
@@ -246,11 +253,15 @@ function rebake(scale) {
     requestRender();
 }
 
+/** The smallest power of two that keeps artifacts at or above the resolution of `viewScale`. */
+function levelScale(viewScale) {
+    return 2 ** Math.ceil(Math.log2(viewScale) - 1e-9);
+}
+
 function applyBakePolicy() {
     clearTimeout(idleBakeTimer);
     if (state.bakePolicy === 'levels') {
-        // The smallest power of two that keeps the artifacts at or above the view's resolution.
-        rebake(2 ** Math.ceil(Math.log2(state.view.scale) - 1e-9));
+        rebake(levelScale(state.view.scale));
     } else if (state.bakePolicy === 'idle' && state.view.scale !== state.bakeScale) {
         idleBakeTimer = setTimeout(() => rebake(state.view.scale), IDLE_BAKE_DELAY);
     }
@@ -338,7 +349,8 @@ function renderFrame() {
     const reference = renderer.renderReference(harness, state.view, state.reference);
     let metrics = null;
     lastFrames = null;
-    if (state.metrics) {
+    // The tint of the quads overlay is not part of the picture.
+    if (state.metrics && !state.showQuads) {
         lastFrames = renderer.readFrames();
         const [max, mean, above1, above8, psnr] = Harness.compare(lastFrames.cached, lastFrames.reference);
         metrics = { max, mean, above1, above8, psnr };
@@ -366,7 +378,7 @@ function updateStatus(frame) {
             `&gt;1: <b>${(metrics.above1 * 100).toFixed(3)}%</b> · &gt;8: <b>${(metrics.above8 * 100).toFixed(3)}%</b> · PSNR <b>${psnr}</b>`;
     } else {
         error.className = 'chip';
-        error.textContent = 'metrics off';
+        error.textContent = state.metrics ? 'metrics paused by the quads overlay' : 'metrics off';
         $('status-pixels').textContent = '';
     }
     const zoomStatus = $('status-zoom');
@@ -375,10 +387,17 @@ function updateStatus(frame) {
     if (zoom < MIN_ZOOM) {
         zoomStatus.innerHTML += ' (below ⅛×: bake again)';
     }
-    $('status-cached').innerHTML = `cached: <b>${formatBytes(uploaded)}</b> uploaded`;
+    totals.cachedBytes += uploaded;
+    totals.cachedUploads += uploaded > 0 ? 1 : 0;
+    totals.referenceBytes += reference.bytes;
+    totals.frames += 1;
+    $('status-cached').innerHTML =
+        `cached: <b>${formatBytes(uploaded)}</b> uploaded ` +
+        `(${formatBytes(totals.cachedBytes)} in ${plural(totals.cachedUploads, 'upload')} so far)`;
     $('status-reference').innerHTML =
         `reference: <b>${reference.strips}</b> strips, <b>${formatBytes(reference.bytes)}</b> uploaded, ` +
-        `<b>${reference.milliseconds.toFixed(1)} ms</b> on the CPU`;
+        `<b>${reference.milliseconds.toFixed(1)} ms</b> on the CPU ` +
+        `(${formatBytes(totals.referenceBytes)} in ${plural(totals.frames, 'frame')} so far)`;
 }
 
 function updateViewInputs() {
@@ -417,6 +436,8 @@ function updateLoupe() {
     if (!visible) {
         return;
     }
+    // Stay out of the pointer's way.
+    figure.classList.toggle('left', cursor.x > renderer.width / 2 && cursor.y > renderer.height / 2);
     const size = LOUPE_PIXELS;
     const half = (size - 1) / 2;
     const images = [new ImageData(size, size), new ImageData(size, size), new ImageData(size, size)];
@@ -543,8 +564,8 @@ function regeneratedMetrics() {
 }
 
 /** Applies a view of the self-test and returns what `measure` returns for it. */
-function sweepFrame([dx, dy, zoom, moveX = 0, moveY = 0], base, rebake, measure) {
-    const bakeScale = rebake ? 2 ** Math.ceil(Math.log2(zoom) - 1e-9) : 1;
+function sweepFrame([dx, dy, zoom, moveX = 0, moveY = 0], base, bakeForView, measure) {
+    const bakeScale = bakeForView ? levelScale(zoom) : 1;
     if (bakeScale !== state.bakeScale) {
         harness.rebake(bakeScale);
         state.bakeScale = bakeScale;
@@ -573,8 +594,8 @@ function sweepFrame([dx, dy, zoom, moveX = 0, moveY = 0], base, rebake, measure)
  * errors and the mean of the mean errors.
  */
 async function runSweep(onProgress = () => {}) {
-    const saved = { ...state, view: { ...state.view } };
     setAnimation('off');
+    const saved = { ...state, view: { ...state.view } };
     sweeping = true;
     const results = { width: 0, height: 0, objects: 0, passes: {} };
     try {

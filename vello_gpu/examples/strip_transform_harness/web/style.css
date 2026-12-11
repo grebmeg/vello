@@ -93,8 +93,13 @@ button.small {
 }
 
 input[type="number"] {
-    width: 78px;
+    width: 80px;
     font-variant-numeric: tabular-nums;
+    appearance: textfield;
+}
+
+input[type="number"]::-webkit-inner-spin-button {
+    appearance: none;
 }
 
 #sidebar {
@@ -202,12 +207,18 @@ main {
 
 #toolbar {
     display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px 10px;
+    flex-direction: column;
+    gap: 6px;
     padding: 8px 12px;
     border-bottom: 1px solid var(--border);
     background: var(--panel);
+}
+
+#toolbar > div {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
 }
 
 #toolbar label {
@@ -237,8 +248,11 @@ main {
     background: var(--border);
 }
 
-.spacer {
-    flex: 1;
+#toolbar .group {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    margin-left: auto;
 }
 
 .segmented {
@@ -336,6 +350,11 @@ main {
     border-radius: 8px;
     background: rgb(21 23 28 / 92%);
     pointer-events: none;
+}
+
+#loupe.left {
+    right: auto;
+    left: 10px;
 }
 
 #loupe canvas {

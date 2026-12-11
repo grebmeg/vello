@@ -49,10 +49,10 @@ use a CLI that is not on `PATH`. The page needs WebGL2.
     strategy.
 - **Cached / Reference / Split / Diff / Blink**: what the canvas shows. In split view, drag the
   divider. **Gain** multiplies the difference image.
-- **Quads** tints band quads (sampled per pixel) and fill quads (solid).
+- **Quads** tints band quads (sampled per pixel) and fill quads (solid), and pauses the metrics.
 - The status bar shows the largest and mean channel difference between the two frames out of
-  255, what each renderer uploaded for the frame, and the CPU time of regenerating strips. The
-  loupe in the corner magnifies both frames and their difference around the pointer.
+  255, what each renderer uploaded for the frame and in total, and the CPU time of regenerating
+  strips. The loupe in the corner magnifies both frames and their difference around the pointer.
 - **Run sweep** renders the scene under integer pans, fractional pans, moved objects and zooms
   with every strategy, and tabulates the errors against each reference.
 
