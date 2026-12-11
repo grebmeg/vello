@@ -405,7 +405,7 @@ function updateViewInputs() {
     const set = (id, value) => {
         const input = $(id);
         if (document.activeElement !== input) {
-            input.value = Number(value.toFixed(4));
+            input.value = Number(value.toFixed(3));
         }
     };
     set('view-x', view.x);
@@ -523,7 +523,9 @@ function setAnimation(kind) {
         } else {
             const elapsed = (now - start) / 1000;
             const { base } = animation;
-            const scale = base.scale * 2 ** (1 - Math.cos(elapsed * 0.6));
+            // Two octaves in, or out where the view scale is too close to its limit for that.
+            const direction = base.scale * 4 > MAX_VIEW_SCALE ? -1 : 1;
+            const scale = base.scale * 2 ** (direction * (1 - Math.cos(elapsed * 0.6)));
             const ratio = scale / base.scale;
             const centerX = renderer.width / 2;
             const centerY = renderer.height / 2;
@@ -893,6 +895,9 @@ function bindControls() {
             if (Number.isFinite(scale) && scale > 0) {
                 setView(value('view-x') || 0, value('view-y') || 0, scale);
             }
+            // The input may hold a value that was rejected or clamped.
+            $(id).blur();
+            updateViewInputs();
         });
     }
     for (const button of $('display').querySelectorAll('button')) {

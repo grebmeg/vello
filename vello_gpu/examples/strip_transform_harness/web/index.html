@@ -35,7 +35,7 @@
                     Renders the scene under integer pans, fractional pans and zooms with every coverage strategy, and
                     compares each frame against the reference. An empty canvas gets a default scene.
                 </p>
-                <button id="sweep" type="button">Run sweep</button>
+                <button id="sweep" type="button">Run self-test</button>
             </section>
         </aside>
 
@@ -69,15 +69,24 @@
 
                     <span class="separator"></span>
 
-                    <label title="What the cached frame is compared against">
+                    <label
+                        title="What the cached frame is compared against: the path or the lines of the artifacts, flattened and rasterized at the view transform"
+                    >
                         Reference
                         <select id="reference">
-                            <option value="path" selected>Path at view transform</option>
-                            <option value="fine">Path, 8× finer flattening</option>
-                            <option value="lines">Baked lines at view transform</option>
+                            <option value="path" selected>Path</option>
+                            <option value="fine">Path, 8× finer</option>
+                            <option value="lines">Baked lines</option>
                         </select>
                     </label>
-
+                    <label title="Move the view continuously: a slow pan, or zooming in and out">
+                        Animate
+                        <select id="animate">
+                            <option value="off" selected>Off</option>
+                            <option value="pan">Pan</option>
+                            <option value="zoom">Zoom</option>
+                        </select>
+                    </label>
                 </div>
 
                 <div>
@@ -102,14 +111,6 @@
                     </label>
                     <label class="check" title="Read both frames back and compare them after every frame">
                         <input id="metrics" type="checkbox" checked /> Metrics
-                    </label>
-                    <label title="Move the view continuously: a slow pan, or zooming in and out">
-                        Animate
-                        <select id="animate">
-                            <option value="off" selected>Off</option>
-                            <option value="pan">Pan</option>
-                            <option value="zoom">Zoom</option>
-                        </select>
                     </label>
 
                     <span class="group">

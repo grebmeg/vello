@@ -41,10 +41,10 @@ use a CLI that is not on `PATH`. The page needs WebGL2.
   _Power-of-two levels_ bakes again whenever the view scale leaves the current octave, and
   _At view scale when idle_ bakes again shortly after zooming stops.
 - **Reference**: what the cached frame is compared against.
-  - _Path at view transform_: the path is flattened and rasterized at the view transform.
-  - _Path, 8× finer flattening_: the same with an eighth of the flattening tolerance, which is
+  - _Path_: the path is flattened and rasterized at the view transform.
+  - _Path, 8× finer_: the same with an eighth of the flattening tolerance, which is
     closer to the true shape than either renderer.
-  - _Baked lines at view transform_: the lines of the artifacts are transformed and rasterized.
+  - _Baked lines_: the lines of the artifacts are transformed and rasterized.
     Both renderers then draw the same geometry, so what remains is the error of the coverage
     strategy.
 - **Cached / Reference / Split / Diff / Blink**: what the canvas shows. In split view, drag the
@@ -53,7 +53,7 @@ use a CLI that is not on `PATH`. The page needs WebGL2.
 - The status bar shows the largest and mean channel difference between the two frames out of
   255, what each renderer uploaded for the frame and in total, and the CPU time of regenerating
   strips. The loupe in the corner magnifies both frames and their difference around the pointer.
-- **Run sweep** renders the scene under integer pans, fractional pans, moved objects and zooms
+- **Run self-test** renders the scene under integer pans, fractional pans, moved objects and zooms
   with every strategy, and tabulates the errors against each reference.
 
 `window.harness` drives the page from the console or from scripts, for example

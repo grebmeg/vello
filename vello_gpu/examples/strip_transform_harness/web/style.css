@@ -93,7 +93,7 @@ button.small {
 }
 
 input[type="number"] {
-    width: 80px;
+    width: 84px;
     font-variant-numeric: tabular-nums;
     appearance: textfield;
 }
@@ -218,7 +218,7 @@ main {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 6px 10px;
+    gap: 6px 8px;
 }
 
 #toolbar label {
@@ -251,7 +251,7 @@ main {
 #toolbar .group {
     display: inline-flex;
     align-items: center;
-    gap: 10px;
+    gap: 6px;
     margin-left: auto;
 }
 
