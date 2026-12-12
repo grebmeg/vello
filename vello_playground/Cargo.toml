@@ -30,4 +30,13 @@ serde_json = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = { workspace = true }
+vello_gpu = { workspace = true, features = [
+    "std",
+    "text",
+    "webgl",
+    "blurred_rounded_rect",
+    "full_image_support",
+    "gradient_sweep",
+] }
 wasm-bindgen = { workspace = true }
+web-sys = { workspace = true, features = ["ImageBitmap", "OffscreenCanvas"] }

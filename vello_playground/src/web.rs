@@ -6,7 +6,12 @@
 use std::sync::Once;
 
 use js_sys::{Array, Object, Reflect};
+use vello_gpu::{
+    Resources as GpuResources, WebGlRenderOptions, WebGlRenderTarget, WebGlRenderer,
+    WebGlTextureBindings,
+};
 use wasm_bindgen::prelude::*;
+use web_sys::{ImageBitmap, OffscreenCanvas};
 
 use crate::{EXAMPLES, FrameInputs, GALLERY, Playground, ScriptInputs};
 
@@ -26,6 +31,18 @@ const MAX_SIDE: u32 = 8192;
 #[derive(Debug)]
 pub struct WasmPlayground {
     inner: Playground,
+    /// Vello GPU's renderer, once Vello GPU has been chosen.
+    gpu: Option<Gpu>,
+}
+
+/// Vello GPU's renderer, which draws to a canvas of its own.
+#[derive(Debug)]
+struct Gpu {
+    canvas: OffscreenCanvas,
+    renderer: WebGlRenderer,
+    /// The renderer's resources while frames are recorded for Vello CPU. They can only be
+    /// created with a renderer, and hold its glyph and image caches.
+    parked: Option<GpuResources>,
 }
 
 #[wasm_bindgen]
@@ -37,7 +54,46 @@ impl WasmPlayground {
         HOOK.call_once(|| std::panic::set_hook(Box::new(|info| report_panic(info.to_string()))));
         Self {
             inner: Playground::new(),
+            gpu: None,
         }
+    }
+
+    /// Chooses the renderer for the frames that are run after this: Vello GPU if `gpu` is
+    /// `true`, or Vello CPU.
+    ///
+    /// Vello GPU draws with WebGL2 on an `OffscreenCanvas`. If that's unavailable, this returns
+    /// an error and keeps Vello CPU.
+    pub fn set_renderer(&mut self, gpu: bool) -> Result<(), JsError> {
+        let mut canvas = self.inner.canvas.borrow_mut();
+        if !gpu {
+            if let Some(resources) = canvas.use_cpu()
+                && let Some(gpu) = &mut self.gpu
+            {
+                gpu.parked = Some(resources);
+            }
+            return Ok(());
+        }
+        if canvas.gpu_frame().is_some() {
+            return Ok(());
+        }
+        let gpu = match &mut self.gpu {
+            Some(gpu) => gpu,
+            None => {
+                let surface = OffscreenCanvas::new(1, 1).map_err(js_error)?;
+                let (renderer, resources) = WebGlRenderer::new(&surface)?;
+                self.gpu.insert(Gpu {
+                    canvas: surface,
+                    renderer,
+                    parked: Some(resources),
+                })
+            }
+        };
+        let resources = gpu
+            .parked
+            .take()
+            .expect("the resources are parked while Vello CPU is in use");
+        canvas.use_gpu(resources);
+        Ok(())
     }
 
     /// Adds an image that scripts can draw with `Image::new(id)`; see [`Playground::add_image`].
@@ -137,10 +193,38 @@ impl WasmPlayground {
         result
     }
 
-    /// Renders the scene drawn by the last successful [`run`](Self::run), and returns its
-    /// pixels as 8-bit RGBA with straight alpha.
+    /// Renders the scene drawn by the last successful [`run`](Self::run) with Vello CPU, and
+    /// returns its pixels as 8-bit RGBA with straight alpha.
+    ///
+    /// # Panics
+    ///
+    /// If Vello GPU is the chosen renderer; use [`render_bitmap`](Self::render_bitmap) instead.
     pub fn render(&mut self) -> Vec<u8> {
         self.inner.render_rgba().to_vec()
+    }
+
+    /// Renders the scene drawn by the last successful [`run`](Self::run) with Vello GPU.
+    ///
+    /// Returns an error if Vello CPU is the chosen renderer, or if rendering fails, for example
+    /// because the WebGL context was lost or an image doesn't fit into the image atlas.
+    pub fn render_bitmap(&mut self) -> Result<ImageBitmap, JsError> {
+        let mut canvas = self.inner.canvas.borrow_mut();
+        let (Some(gpu), Some((scene, resources))) = (&mut self.gpu, canvas.gpu_frame()) else {
+            return Err(JsError::new("Vello GPU is not the chosen renderer"));
+        };
+        let (width, height) = (u32::from(scene.width()), u32::from(scene.height()));
+        if (gpu.canvas.width(), gpu.canvas.height()) != (width, height) {
+            gpu.canvas.set_width(width);
+            gpu.canvas.set_height(height);
+        }
+        gpu.renderer.render(
+            scene,
+            resources,
+            WebGlRenderTarget::DrawingBuffer,
+            &WebGlTextureBindings::new(),
+            WebGlRenderOptions::default(),
+        )?;
+        gpu.canvas.transfer_to_image_bitmap().map_err(js_error)
     }
 }
 
@@ -197,6 +281,10 @@ pub fn api_reference() -> Array {
 
 fn set(object: &Object, key: &str, value: impl Into<JsValue>) {
     Reflect::set(object, &key.into(), &value.into()).expect("setting a property of a plain object");
+}
+
+fn js_error(error: JsValue) -> JsError {
+    JsError::new(&error.as_string().unwrap_or_else(|| format!("{error:?}")))
 }
 
 fn strings(lines: &[String]) -> Array {

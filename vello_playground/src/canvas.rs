@@ -13,7 +13,7 @@ use skrifa::{FontRef, MetadataProvider};
 use vello_cpu::filter_effects::Filter;
 use vello_cpu::kurbo::{Affine, BezPath, Point, Rect, Stroke};
 use vello_cpu::peniko::{BlendMode, Blob, Fill, FontData};
-use vello_cpu::{Glyph, PaintType, Pixmap, RenderContext, Resources};
+use vello_cpu::{Glyph, PaintType, Pixmap, RenderContext, ResetOptions};
 
 use crate::values::{ImagePaint, Res, error, is_finite_path};
 
@@ -123,16 +123,61 @@ enum Pushed {
     Clip,
 }
 
+/// The renderer that a frame is recorded for.
+#[cfg_attr(
+    target_arch = "wasm32",
+    expect(
+        clippy::large_enum_variant,
+        reason = "a canvas holds one backend, and is only moved when it is created"
+    )
+)]
+enum Backend {
+    Cpu {
+        ctx: RenderContext,
+        resources: vello_cpu::Resources,
+    },
+    /// Vello GPU, whose scenes the web bindings render with WebGL.
+    #[cfg(target_arch = "wasm32")]
+    Gpu {
+        ctx: vello_gpu::Scene,
+        resources: vello_gpu::Resources,
+    },
+}
+
+/// Evaluates `$body` with `$ctx` bound to the canvas's render context, and optionally
+/// `$resources` to the resources of its renderer.
+///
+/// The render contexts of both renderers have methods with the same names and signatures.
+macro_rules! with_ctx {
+    ($canvas:expr, |$ctx:ident| $body:expr) => {
+        with_ctx!($canvas, |$ctx, _resources| $body)
+    };
+    ($canvas:expr, |$ctx:ident, $resources:ident| $body:expr) => {
+        match &mut $canvas.backend {
+            Backend::Cpu {
+                ctx: $ctx,
+                resources: $resources,
+            } => $body,
+            #[cfg(target_arch = "wasm32")]
+            Backend::Gpu {
+                ctx: $ctx,
+                resources: $resources,
+            } => $body,
+        }
+    };
+}
+
 /// Drawing state shared between the playground and the script's `ctx` handle.
 pub(crate) struct Canvas {
-    ctx: RenderContext,
-    resources: Resources,
+    backend: Backend,
     /// The font that text is drawn with, which is reset to the bundled font each frame.
     font: Font,
     /// Maps the script's logical pixels to device pixels.
     root: Affine,
     /// The transform set by the script, before `root` is applied.
     transform: Affine,
+    /// The paint transform set by the script, which Vello GPU has no getter for.
+    paint_transform: Affine,
     stack: Vec<Pushed>,
     pub(crate) draw_calls: usize,
     /// Size of the render target in logical pixels.
@@ -160,11 +205,14 @@ pub(crate) struct Ctx(pub(crate) Rc<RefCell<Canvas>>);
 impl Canvas {
     pub(crate) fn new() -> Self {
         Self {
-            ctx: RenderContext::new(1, 1),
-            resources: Resources::new(),
+            backend: Backend::Cpu {
+                ctx: RenderContext::new(1, 1),
+                resources: vello_cpu::Resources::new(),
+            },
             font: Font::bundled(),
             root: Affine::IDENTITY,
             transform: Affine::IDENTITY,
+            paint_transform: Affine::IDENTITY,
             stack: Vec::new(),
             draw_calls: 0,
             width: 1.0,
@@ -177,11 +225,10 @@ impl Canvas {
     /// covers `scale` device pixels.
     pub(crate) fn begin_frame(&mut self, width: u16, height: u16, scale: f64) {
         let (width, height) = (width.max(1), height.max(1));
-        if (self.ctx.width(), self.ctx.height()) == (width, height) {
-            self.ctx.reset();
-        } else {
-            self.ctx = RenderContext::new(width, height);
-        }
+        with_ctx!(self, |ctx| ctx.reset_with(ResetOptions {
+            size: Some((width, height)),
+            shrink: false,
+        }));
         let scale = if scale.is_finite() && scale > 0.0 {
             scale
         } else {
@@ -189,7 +236,8 @@ impl Canvas {
         };
         self.root = Affine::scale(scale);
         self.transform = Affine::IDENTITY;
-        self.ctx.set_transform(self.root);
+        self.paint_transform = Affine::IDENTITY;
+        with_ctx!(self, |ctx| ctx.set_transform(self.root));
         self.stack.clear();
         self.font = Font::bundled();
         self.draw_calls = 0;
@@ -208,19 +256,70 @@ impl Canvas {
         }
         while let Some(pushed) = self.stack.pop() {
             match pushed {
-                Pushed::Layer => self.ctx.pop_layer(),
-                Pushed::Clip => self.ctx.pop_clip(),
+                Pushed::Layer => with_ctx!(self, |ctx| ctx.pop_layer()),
+                Pushed::Clip => with_ctx!(self, |ctx| ctx.pop_clip()),
             }
         }
     }
 
-    /// Renders the frame into `target`, resizing it to the frame size if needed.
+    /// Renders the frame into `target` with Vello CPU, resizing it to the frame size if needed.
+    ///
+    /// # Panics
+    ///
+    /// If the frame was recorded for Vello GPU.
     pub(crate) fn render(&mut self, target: &mut Pixmap) {
-        if (target.width(), target.height()) != (self.ctx.width(), self.ctx.height()) {
-            *target = Pixmap::new(self.ctx.width(), self.ctx.height());
+        let (ctx, resources) = match &mut self.backend {
+            Backend::Cpu { ctx, resources } => (ctx, resources),
+            #[cfg(target_arch = "wasm32")]
+            Backend::Gpu { .. } => {
+                panic!("a frame recorded for Vello GPU can't be rendered into a pixmap")
+            }
+        };
+        if (target.width(), target.height()) != (ctx.width(), ctx.height()) {
+            *target = Pixmap::new(ctx.width(), ctx.height());
         }
-        self.ctx.flush();
-        self.ctx.render(target, &mut self.resources);
+        ctx.flush();
+        ctx.render(target, resources);
+    }
+
+    /// Records frames for Vello GPU from now on, with `resources` from its renderer.
+    ///
+    /// The frame recorded so far is discarded.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn use_gpu(&mut self, resources: vello_gpu::Resources) {
+        self.backend = Backend::Gpu {
+            ctx: vello_gpu::Scene::new(1, 1),
+            resources,
+        };
+    }
+
+    /// Records frames for Vello CPU from now on, and returns the Vello GPU resources, if they
+    /// were in use.
+    ///
+    /// The frame recorded so far is discarded.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn use_cpu(&mut self) -> Option<vello_gpu::Resources> {
+        let cpu = Backend::Cpu {
+            ctx: RenderContext::new(1, 1),
+            resources: vello_cpu::Resources::new(),
+        };
+        match std::mem::replace(&mut self.backend, cpu) {
+            Backend::Gpu { resources, .. } => Some(resources),
+            previous => {
+                self.backend = previous;
+                None
+            }
+        }
+    }
+
+    /// Returns the frame recorded for Vello GPU and the resources to render it with, or `None`
+    /// if frames are recorded for Vello CPU.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn gpu_frame(&mut self) -> Option<(&vello_gpu::Scene, &mut vello_gpu::Resources)> {
+        match &mut self.backend {
+            Backend::Gpu { ctx, resources } => Some((ctx, resources)),
+            Backend::Cpu { .. } => None,
+        }
     }
 
     fn count_draw(&mut self) -> Res<()> {
@@ -259,7 +358,7 @@ impl Canvas {
             return error("the transform has non-finite (NaN or infinite) coefficients");
         }
         self.transform = transform;
-        self.ctx.set_transform(self.root * transform);
+        with_ctx!(self, |ctx| ctx.set_transform(self.root * transform));
         Ok(())
     }
 
@@ -267,16 +366,18 @@ impl Canvas {
         if !transform.is_finite() {
             return error("the paint transform has non-finite (NaN or infinite) coefficients");
         }
-        self.ctx.set_paint_transform(transform);
+        self.paint_transform = transform;
+        with_ctx!(self, |ctx| ctx.set_paint_transform(transform));
         Ok(())
     }
 
     pub(crate) fn reset_paint_transform(&mut self) {
-        self.ctx.reset_paint_transform();
+        self.paint_transform = Affine::IDENTITY;
+        with_ctx!(self, |ctx| ctx.reset_paint_transform());
     }
 
     pub(crate) fn set_paint(&mut self, paint: PaintType) {
-        self.ctx.set_paint(paint);
+        with_ctx!(self, |ctx| ctx.set_paint(paint));
     }
 
     pub(crate) fn set_stroke(&mut self, stroke: Stroke) -> Res<()> {
@@ -286,24 +387,24 @@ impl Canvas {
                 stroke.width
             ));
         }
-        self.ctx.set_stroke(stroke);
+        with_ctx!(self, |ctx| ctx.set_stroke(stroke));
         Ok(())
     }
 
     pub(crate) fn set_fill_rule(&mut self, fill: Fill) {
-        self.ctx.set_fill_rule(fill);
+        with_ctx!(self, |ctx| ctx.set_fill_rule(fill));
     }
 
     pub(crate) fn fill_path(&mut self, path: &BezPath) -> Res<()> {
         if self.begin_draw(path)? {
-            self.ctx.fill_path(path);
+            with_ctx!(self, |ctx| ctx.fill_path(path));
         }
         Ok(())
     }
 
     pub(crate) fn stroke_path(&mut self, path: &BezPath) -> Res<()> {
         if self.begin_draw(path)? {
-            self.ctx.stroke_path(path);
+            with_ctx!(self, |ctx| ctx.stroke_path(path));
         }
         Ok(())
     }
@@ -311,7 +412,7 @@ impl Canvas {
     pub(crate) fn fill_rect(&mut self, rect: &Rect) -> Res<()> {
         self.count_draw()?;
         if rect.is_finite() {
-            self.ctx.fill_rect(rect);
+            with_ctx!(self, |ctx| ctx.fill_rect(rect));
         }
         Ok(())
     }
@@ -319,7 +420,7 @@ impl Canvas {
     pub(crate) fn stroke_rect(&mut self, rect: &Rect) -> Res<()> {
         self.count_draw()?;
         if rect.is_finite() {
-            self.ctx.stroke_rect(rect);
+            with_ctx!(self, |ctx| ctx.stroke_rect(rect));
         }
         Ok(())
     }
@@ -332,8 +433,11 @@ impl Canvas {
     ) -> Res<()> {
         self.count_draw()?;
         if rect.is_finite() && radius.is_finite() && std_dev.is_finite() {
-            self.ctx
-                .fill_blurred_rounded_rect(rect, radius.max(0.0), std_dev.max(0.0));
+            with_ctx!(self, |ctx| ctx.fill_blurred_rounded_rect(
+                rect,
+                radius.max(0.0),
+                std_dev.max(0.0)
+            ));
         }
         Ok(())
     }
@@ -343,54 +447,52 @@ impl Canvas {
     /// The paint, transform and paint transform are restored afterwards.
     pub(crate) fn draw_image(&mut self, image: &ImagePaint, placement: Affine) -> Res<()> {
         self.count_draw()?;
-        let paint = self.ctx.paint().clone();
-        let paint_transform = *self.ctx.paint_transform();
+        let paint = with_ctx!(self, |ctx| ctx.paint().clone());
+        let paint_transform = self.paint_transform;
         let transform = self.transform;
         self.set_transform(transform * placement)?;
-        self.ctx.reset_paint_transform();
-        self.ctx.set_paint(image.brush.clone());
-        self.ctx.fill_rect(&Rect::new(
-            0.0,
-            0.0,
-            f64::from(image.width),
-            f64::from(image.height),
-        ));
-        self.ctx.set_paint(paint);
-        self.ctx.set_paint_transform(paint_transform);
+        let bounds = Rect::new(0.0, 0.0, f64::from(image.width), f64::from(image.height));
+        with_ctx!(self, |ctx| {
+            ctx.reset_paint_transform();
+            ctx.set_paint(image.brush.clone());
+            ctx.fill_rect(&bounds);
+            ctx.set_paint(paint);
+            ctx.set_paint_transform(paint_transform);
+        });
         self.set_transform(transform)
     }
 
     pub(crate) fn push_clip_layer(&mut self, path: &BezPath) -> Res<()> {
         self.before_push()?;
-        self.ctx.push_clip_layer(path);
+        with_ctx!(self, |ctx| ctx.push_clip_layer(path));
         self.stack.push(Pushed::Layer);
         Ok(())
     }
 
     pub(crate) fn push_opacity_layer(&mut self, opacity: f32) -> Res<()> {
         self.before_push()?;
-        self.ctx.push_opacity_layer(opacity.clamp(0.0, 1.0));
+        with_ctx!(self, |ctx| ctx.push_opacity_layer(opacity.clamp(0.0, 1.0)));
         self.stack.push(Pushed::Layer);
         Ok(())
     }
 
     pub(crate) fn push_blend_layer(&mut self, mode: BlendMode) -> Res<()> {
         self.before_push()?;
-        self.ctx.push_blend_layer(mode);
+        with_ctx!(self, |ctx| ctx.push_blend_layer(mode));
         self.stack.push(Pushed::Layer);
         Ok(())
     }
 
     pub(crate) fn push_filter_layer(&mut self, filter: Filter) -> Res<()> {
         self.before_push()?;
-        self.ctx.push_filter_layer(filter);
+        with_ctx!(self, |ctx| ctx.push_filter_layer(filter));
         self.stack.push(Pushed::Layer);
         Ok(())
     }
 
     pub(crate) fn push_clip_path(&mut self, path: &BezPath) -> Res<()> {
         self.before_push()?;
-        self.ctx.push_clip_path(path);
+        with_ctx!(self, |ctx| ctx.push_clip_path(path));
         self.stack.push(Pushed::Clip);
         Ok(())
     }
@@ -406,13 +508,13 @@ impl Canvas {
 
     pub(crate) fn pop_layer(&mut self) -> Res<()> {
         self.pop(Pushed::Layer)?;
-        self.ctx.pop_layer();
+        with_ctx!(self, |ctx| ctx.pop_layer());
         Ok(())
     }
 
     pub(crate) fn pop_clip(&mut self) -> Res<()> {
         self.pop(Pushed::Clip)?;
-        self.ctx.pop_clip();
+        with_ctx!(self, |ctx| ctx.pop_clip());
         Ok(())
     }
 
@@ -454,15 +556,15 @@ impl Canvas {
             return Ok(());
         }
         let glyphs = layout_text(&self.font.font_ref(), text, origin, size);
-        let run = self
-            .ctx
-            .glyph_run(&mut self.resources, &self.font.data)
-            .font_size(size);
-        let result = if stroke {
-            run.stroke_glyphs(glyphs.into_iter())
-        } else {
-            run.fill_glyphs(glyphs.into_iter())
-        };
+        let font = &self.font.data;
+        let result = with_ctx!(self, |ctx, resources| {
+            let run = ctx.glyph_run(resources, font).font_size(size);
+            if stroke {
+                run.stroke_glyphs(glyphs.into_iter())
+            } else {
+                run.fill_glyphs(glyphs.into_iter())
+            }
+        });
         result.or_else(|e| error(format!("cannot draw text: {e:?}")))
     }
 }
