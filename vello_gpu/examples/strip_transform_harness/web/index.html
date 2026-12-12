@@ -37,6 +37,15 @@
                 </p>
                 <button id="sweep" type="button">Run self-test</button>
             </section>
+
+            <section>
+                <h2>Benchmark</h2>
+                <p class="hint">
+                    Times a frame of three scenes at six zoom factors, both ways: the uploaded curves rasterized in the
+                    shader, and strips regenerated and uploaded for the frame. The canvas size is part of the result.
+                </p>
+                <button id="bench" type="button">Run benchmark</button>
+            </section>
         </aside>
 
         <main>
@@ -91,6 +100,13 @@
                         <button type="button" data-display="split">Split</button>
                         <button type="button" data-display="diff">Diff</button>
                         <button type="button" data-display="blink">Blink</button>
+                        <button
+                            type="button"
+                            data-display="cost"
+                            title="How many texels the cached renderer fetches for each pixel, summed over overlapping paths"
+                        >
+                            Cost
+                        </button>
                     </div>
                     <label title="Multiplier for the difference image">
                         Gain
@@ -104,7 +120,7 @@
                     <label class="check" title="Tint band quads (sampled) and fill quads (solid). Pauses the metrics.">
                         <input id="show-quads" type="checkbox" /> Quads
                     </label>
-                    <label class="check" title="Read both frames back and compare them after every frame">
+                    <label class="check" title="Read both frames back and compare them after every frame, and time the GPU">
                         <input id="metrics" type="checkbox" checked /> Metrics
                     </label>
 
@@ -148,6 +164,16 @@
                 ></span>
                 <span id="status-cached" title="What the cached renderer uploaded for this frame"></span>
                 <span id="status-reference" title="What regenerating strips for this frame cost"></span>
+                <span
+                    id="status-gpu"
+                    title="GPU time of drawing the cached frame, and of uploading and drawing the regenerated strips: medians over the last frames, from timer queries where the browser has them, else by the clock until a readback returns"
+                    hidden
+                ></span>
+                <span
+                    id="status-cost"
+                    title="The work of the cached renderer's fragment shader for this frame: fragments shaded, and per fragment the curves visited, line pieces integrated and texels fetched"
+                    hidden
+                ></span>
             </footer>
         </main>
 
@@ -158,6 +184,18 @@
             </header>
             <p id="sweep-progress" class="hint"></p>
             <div id="sweep-results"></div>
+        </dialog>
+
+        <dialog id="bench-dialog">
+            <header>
+                <h2>Benchmark</h2>
+                <span>
+                    <button id="bench-copy" type="button" class="small" hidden>Copy as JSON</button>
+                    <button id="bench-close" type="button" class="small">Close</button>
+                </span>
+            </header>
+            <p id="bench-progress" class="hint"></p>
+            <div id="bench-results"></div>
         </dialog>
 
         <div id="error" hidden></div>

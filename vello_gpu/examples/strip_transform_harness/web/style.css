@@ -469,3 +469,13 @@ td.bad {
     background: #3a1d24;
     white-space: pre-wrap;
 }
+
+#bench-dialog {
+    width: min(1360px, 96vw);
+}
+
+#bench-dialog th,
+#bench-dialog td {
+    padding: 3px 6px;
+    font-size: 12px;
+}

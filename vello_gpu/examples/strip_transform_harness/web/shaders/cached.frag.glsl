@@ -40,7 +40,16 @@ out vec4 o_color;
 const int QUAD_FILL = -1;
 const int MAX_SUBDIVISIONS = 64;
 
+#ifdef COST
+// The work done for the fragment: curves visited, line pieces integrated, texels fetched.
+vec3 cost = vec3(0.0);
+#define COUNT(field) cost.field += 1.0
+#else
+#define COUNT(field)
+#endif
+
 uvec4 texel(int index) {
+    COUNT(z);
     return texelFetch(u_data, ivec2(index & 1023, index >> 10), 0);
 }
 
@@ -141,6 +150,7 @@ float curves(vec2 center) {
     // The winding number integrated over the pixel.
     float area = float(int(tile.z));
     for (int i = 0; i < count; i++) {
+        COUNT(x);
         int entry = first + i;
         int curve = int(texel(u_curves.y + (entry >> 2))[entry & 3]);
         vec4 a = uintBitsToFloat(texel(u_curves.x + 3 * curve));
@@ -170,6 +180,7 @@ float curves(vec2 center) {
                 float t = float(j) / float(pieces);
                 point = p0 + t * (d1 + t * (d2 + t * d3));
             }
+            COUNT(y);
             area -= edge_area(previous, point);
             previous = point;
         }
@@ -199,4 +210,7 @@ void main() {
         vec4 tint = v_quad.w == QUAD_FILL ? vec4(0.0, 0.75, 0.9, 1.0) : vec4(1.0, 0.1, 0.6, 1.0);
         o_color = mix(o_color, tint, 0.3);
     }
+#ifdef COST
+    o_color = vec4(1.0, cost);
+#endif
 }

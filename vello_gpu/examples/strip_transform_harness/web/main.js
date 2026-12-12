@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 import init, { Harness } from './pkg/strip_transform_harness.js';
-import { Renderer, STRATEGIES, levelFor } from './renderer.js';
+import { benchSummary, benchTables, runBenchmark } from './bench.js';
+import { COST_SCALE, Renderer, STRATEGIES, levelFor } from './renderer.js';
 
 const MIN_VIEW_SCALE = 1 / 64;
 const MAX_VIEW_SCALE = 64;
@@ -10,6 +11,8 @@ const BLINK_INTERVAL = 600;
 const LOUPE_PIXELS = 15;
 const LOUPE_CELL = 10;
 const LOUPE_GAP = 3;
+// The GPU times in the status bar are medians over this many frames.
+const TIMING_FRAMES = 9;
 
 // Views of the self-test as `[dx, dy, zoom, moveX, moveY]`: zoom about the canvas center, pan by
 // (`dx`, `dy`) device pixels, and move every object by a different multiple of (`moveX`, `moveY`)
@@ -151,9 +154,12 @@ let blinkReference = false;
 let animation = null;
 let lastFrames = null;
 let cursor = null;
-let sweeping = false;
+// Set while the self-test or the benchmark drives the renderer.
+let busy = false;
 // What both renderers uploaded since the page loaded.
 const totals = { cachedBytes: 0, cachedUploads: 0, referenceBytes: 0, frames: 0 };
+// The GPU times of the most recent frames, per renderer, in milliseconds.
+const timings = { cached: [], strips: [] };
 
 function showError(error) {
     console.error(error);
@@ -170,6 +176,10 @@ function formatBytes(bytes) {
         return `${(bytes / 1024).toFixed(1)} KB`;
     }
     return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatMilliseconds(milliseconds) {
+    return milliseconds >= 10 ? milliseconds.toFixed(1) : milliseconds.toFixed(2);
 }
 
 function plural(count, noun) {
@@ -249,6 +259,17 @@ function clearObjects() {
     harness.clear();
     refreshObjects();
     requestRender();
+}
+
+/** Replaces the scene by `saved`, a copy of `objects`. */
+function restoreObjects(saved) {
+    harness.clear();
+    for (const { shape, x, y, bakeScale } of saved) {
+        const id = harness.add_object(shape, 0, 0, bakeScale);
+        const added = JSON.parse(harness.objects_json()).at(-1);
+        harness.translate_object(id, x - added.x, y - added.y);
+    }
+    refreshObjects();
 }
 
 function select(id) {
@@ -331,8 +352,21 @@ function shownDisplay() {
 function renderFrame() {
     resize();
     const uploaded = renderer.syncScene(harness);
-    renderer.renderCached(state.view, state.strategy, state.tolerance, state.showQuads);
-    const reference = renderer.renderReference(harness, state.view, state.reference, state.tolerance);
+    const drawCached = () => renderer.renderCached(state.view, state.strategy, state.tolerance, state.showQuads);
+    const reference = renderer.generateStrips(harness, state.view, state.reference, state.tolerance);
+    const drawStrips = () => renderer.drawStrips(reference.instances, reference.alphas);
+    // Timing waits for the GPU, like the metrics do.
+    let gpu = null;
+    if (state.metrics) {
+        gpu = {
+            cached: renderer.time(renderer.cached, drawCached),
+            strips: renderer.time(renderer.reference, drawStrips),
+        };
+    } else {
+        drawCached();
+        drawStrips();
+    }
+    const cost = shownDisplay() === 'cost' ? renderer.renderCost(state.view, state.strategy, state.tolerance) : null;
     let metrics = null;
     lastFrames = null;
     // The tint of the quads overlay is not part of the picture.
@@ -342,19 +376,82 @@ function renderFrame() {
         metrics = { max, mean, above1, above8, psnr };
     }
     present();
-    return { uploaded, reference, metrics, zoom: state.view.scale / state.bakeScale };
+    return { uploaded, reference, metrics, gpu, cost, zoom: state.view.scale / state.bakeScale };
 }
 
 function present() {
     renderer.present(shownDisplay(), state.split * renderer.width, state.gain);
     const badge = $('badge');
     const shown = shownDisplay();
-    badge.textContent =
-        state.display === 'split' ? 'cached | reference' : shown === 'diff' ? `difference × ${state.gain}` : shown;
+    const labels = {
+        split: 'cached | reference',
+        diff: `difference × ${state.gain}`,
+        cost: `texels fetched per pixel, white from ${COST_SCALE}`,
+    };
+    badge.textContent = labels[state.display] ?? labels[shown] ?? shown;
+}
+
+function median(values) {
+    const sorted = [...values].sort((a, b) => a - b);
+    const middle = sorted.length >> 1;
+    return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+function showTimings() {
+    const element = $('status-gpu');
+    element.hidden = timings.cached.length === 0;
+    if (!element.hidden) {
+        const time = (samples) => formatMilliseconds(median(samples.map((sample) => sample.milliseconds)));
+        element.innerHTML = `GPU: cached <b>${time(timings.cached)} ms</b> · strips <b>${time(timings.strips)} ms</b>`;
+    }
+}
+
+/** Records the GPU times of a frame, as returned by `Renderer.time`, and shows them. */
+function recordTimings(gpu) {
+    for (const [name, timing] of Object.entries(gpu ?? {})) {
+        const sample = { milliseconds: timing.wall };
+        timings[name] = [...timings[name], sample].slice(-TIMING_FRAMES);
+        // What the GPU reports replaces the time by the clock, once it arrives.
+        timing.gpu.then((milliseconds) => {
+            if (milliseconds !== null) {
+                sample.milliseconds = milliseconds;
+                showTimings();
+            }
+        });
+    }
+    if (!gpu) {
+        timings.cached = [];
+        timings.strips = [];
+    }
+    showTimings();
+    pollTimer();
+}
+
+let pollScheduled = false;
+
+/** Collects GPU timer results until none are outstanding. */
+function pollTimer() {
+    renderer.timer.poll();
+    if (renderer.timer.pending.length > 0 && !pollScheduled) {
+        pollScheduled = true;
+        setTimeout(() => {
+            pollScheduled = false;
+            pollTimer();
+        }, 30);
+    }
 }
 
 function updateStatus(frame) {
-    const { metrics, reference, uploaded, zoom } = frame;
+    const { metrics, reference, uploaded, zoom, cost } = frame;
+    recordTimings(frame.gpu);
+    const costElement = $('status-cost');
+    costElement.hidden = !cost;
+    if (cost) {
+        const each = (count) => (cost.fragments ? count / cost.fragments : 0).toFixed(1);
+        costElement.innerHTML =
+            `<b>${(cost.fragments / 1e6).toFixed(2)} M</b> fragments, each: <b>${each(cost.curves)}</b> curves · ` +
+            `<b>${each(cost.pieces)}</b> pieces · <b>${each(cost.fetches)}</b> texels`;
+    }
     const error = $('status-error');
     if (metrics) {
         error.className = `chip ${metrics.max <= 1 ? 'good' : metrics.max <= 16 ? 'warn' : 'bad'}`;
@@ -461,7 +558,7 @@ function updateLoupe() {
 
 function render() {
     renderRequested = false;
-    if (sweeping) {
+    if (busy) {
         return;
     }
     try {
@@ -578,7 +675,7 @@ function sweepFrame([dx, dy, zoom, moveX = 0, moveY = 0], base, measure) {
 async function runSweep(onProgress = () => {}) {
     setAnimation('off');
     const saved = { ...state, view: { ...state.view } };
-    sweeping = true;
+    busy = true;
     const results = { width: 0, height: 0, objects: 0, passes: {} };
     try {
         state.metrics = true;
@@ -640,12 +737,73 @@ async function runSweep(onProgress = () => {}) {
             results.passes[pass.key] = { title: pass.title, groups };
         }
     } finally {
-        sweeping = false;
+        busy = false;
         Object.assign(state, saved, { view: saved.view });
         refreshObjects();
         requestRender();
     }
     return results;
+}
+
+// Benchmark
+
+/** Times both renderers on the scenes of `bench.js`, then puts the current scene back. */
+async function runBench(onProgress = () => {}) {
+    setAnimation('off');
+    const saved = objects;
+    busy = true;
+    try {
+        resize();
+        return await runBenchmark({ harness, renderer, palette, bakeScale: state.bakeScale, onProgress });
+    } finally {
+        busy = false;
+        restoreObjects(saved);
+        requestRender();
+    }
+}
+
+function table(columns, rows) {
+    const element = document.createElement('table');
+    const head = element.createTHead().insertRow();
+    head.append(...columns.map((text) => Object.assign(document.createElement('th'), { textContent: text })));
+    const body = element.createTBody();
+    for (const cells of rows) {
+        const row = body.insertRow();
+        for (const text of cells) {
+            row.insertCell().textContent = text;
+        }
+    }
+    return element;
+}
+
+async function showBench() {
+    const dialog = $('bench-dialog');
+    const progress = $('bench-progress');
+    const container = $('bench-results');
+    const copy = $('bench-copy');
+    container.replaceChildren();
+    copy.hidden = true;
+    dialog.showModal();
+    try {
+        const results = await runBench((fraction) => {
+            progress.textContent = `Measuring… ${Math.round(fraction * 100)}%`;
+        });
+        progress.textContent = benchSummary(results);
+        for (const { title, columns, rows } of benchTables(results)) {
+            const heading = document.createElement('h3');
+            heading.textContent = title;
+            container.append(heading, table(columns, rows));
+        }
+        copy.hidden = false;
+        copy.onclick = async () => {
+            await navigator.clipboard.writeText(JSON.stringify(results, null, 2));
+            copy.textContent = 'Copied';
+            setTimeout(() => (copy.textContent = 'Copy as JSON'), 1500);
+        };
+    } catch (error) {
+        progress.textContent = '';
+        showError(error);
+    }
 }
 
 function sweepTable(title, groups) {
@@ -885,6 +1043,8 @@ function bindControls() {
     $('clear').addEventListener('click', clearObjects);
     $('sweep').addEventListener('click', showSweep);
     $('sweep-close').addEventListener('click', () => $('sweep-dialog').close());
+    $('bench').addEventListener('click', showBench);
+    $('bench-close').addEventListener('click', () => $('bench-dialog').close());
     new ResizeObserver(requestRender).observe(canvas);
 }
 
@@ -973,6 +1133,10 @@ function automation() {
             return frame;
         },
         sweep: runSweep,
+        /** Runs the benchmark and returns its results. `benchTables` formats them. */
+        bench: runBench,
+        benchTables,
+        benchSummary,
     };
 }
 

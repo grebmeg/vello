@@ -78,6 +78,10 @@ impl Harness {
         self.scene.objects_json()
     }
 
+    pub fn memory_json(&self) -> String {
+        self.scene.memory_json()
+    }
+
     /// First texel of the data texture that needs uploading, or -1.
     pub fn dirty_texel(&self) -> i32 {
         self.scene.dirty().map_or(-1, |(texel, _)| texel as i32)

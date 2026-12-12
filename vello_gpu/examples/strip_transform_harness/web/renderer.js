@@ -13,7 +13,10 @@ export const STRATEGIES = ['curves', 'nearest', 'bilinear'];
 export const REFERENCES = ['path', 'fine', 'curves'];
 
 /** Display modes of `Renderer.present`. */
-export const DISPLAYS = ['cached', 'reference', 'split', 'diff'];
+export const DISPLAYS = ['cached', 'reference', 'split', 'diff', 'cost'];
+
+/** The number of texel fetches per pixel at which the `cost` display saturates. */
+export const COST_SCALE = 64;
 
 const SHADERS = ['cached.vert', 'cached.frag', 'reference.vert', 'reference.frag', 'present.vert', 'present.frag'];
 
@@ -47,6 +50,8 @@ const DRAW = {
 // pixels.
 const TILE = 4;
 const QUAD_BYTES = 16;
+// Quads are drawn as two triangles each.
+const QUAD_VERTICES = 6;
 
 /**
  * The level of an artifact's curve index to draw at `zoom` screen pixels per reference pixel:
@@ -154,63 +159,99 @@ class DataTexture {
     }
 }
 
-/** A vertex buffer that grows without losing its contents. */
-class GrowableBuffer {
-    constructor(gl) {
-        this.gl = gl;
-        this.capacity = 0;
-        this.buffer = gl.createBuffer();
-    }
-
-    /** Makes room for `bytes` bytes. The contents are copied on the GPU when the buffer has to grow. */
-    reserve(bytes) {
-        if (bytes <= this.capacity) {
-            return;
-        }
-        const gl = this.gl;
-        const capacity = Math.max(4096, 2 ** Math.ceil(Math.log2(bytes)));
-        const buffer = gl.createBuffer();
-        gl.bindBuffer(gl.COPY_WRITE_BUFFER, buffer);
-        gl.bufferData(gl.COPY_WRITE_BUFFER, capacity, gl.STATIC_DRAW);
-        if (this.capacity > 0) {
-            gl.bindBuffer(gl.COPY_READ_BUFFER, this.buffer);
-            gl.copyBufferSubData(gl.COPY_READ_BUFFER, gl.COPY_WRITE_BUFFER, 0, 0, this.capacity);
-            gl.bindBuffer(gl.COPY_READ_BUFFER, null);
-        }
-        gl.bindBuffer(gl.COPY_WRITE_BUFFER, null);
-        gl.deleteBuffer(this.buffer);
-        this.buffer = buffer;
-        this.capacity = capacity;
-    }
-}
-
-/** An RGBA8 render target. */
+/** A render target: RGBA8, or RGBA32F with `float`. */
 class Frame {
-    constructor(gl) {
+    constructor(gl, float = false) {
         this.gl = gl;
+        this.float = float;
         this.texture = gl.createTexture();
         gl.bindTexture(gl.TEXTURE_2D, this.texture);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
         this.framebuffer = gl.createFramebuffer();
-        this.pixels = new Uint8Array(0);
+        this.pixels = float ? new Float32Array(0) : new Uint8Array(0);
+        this.pixel = float ? new Float32Array(4) : new Uint8Array(4);
     }
 
     resize(width, height) {
         const gl = this.gl;
         gl.bindTexture(gl.TEXTURE_2D, this.texture);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        if (this.float) {
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, width, height, 0, gl.RGBA, gl.FLOAT, null);
+        } else {
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        }
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.framebuffer);
         gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.texture, 0);
-        this.pixels = new Uint8Array(width * height * 4);
+        this.pixels = new this.pixels.constructor(width * height * 4);
     }
 
     /** Reads the frame into `this.pixels`, top row first. */
     read(width, height) {
         const gl = this.gl;
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.framebuffer);
-        gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, this.pixels);
+        gl.readPixels(0, 0, width, height, gl.RGBA, this.float ? gl.FLOAT : gl.UNSIGNED_BYTE, this.pixels);
         return this.pixels;
+    }
+
+    /** Returns once the GPU has drawn everything that was submitted for the frame. */
+    finish() {
+        const gl = this.gl;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.framebuffer);
+        // Unlike `gl.finish()`, a readback cannot return before the frame is complete.
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, this.float ? gl.FLOAT : gl.UNSIGNED_BYTE, this.pixel);
+    }
+}
+
+/**
+ * Measures the time the GPU spends on draw calls with `EXT_disjoint_timer_query_webgl2`, where
+ * the browser has it. Results arrive a few frames later.
+ */
+class GpuTimer {
+    constructor(gl) {
+        this.gl = gl;
+        this.extension = gl.getExtension('EXT_disjoint_timer_query_webgl2');
+        this.pending = [];
+    }
+
+    get available() {
+        return this.extension !== null;
+    }
+
+    /**
+     * Runs `draw` and returns a promise of the GPU time it took in milliseconds, or of `null`
+     * when that cannot be measured. The promise settles during a later `poll`.
+     */
+    measure(draw) {
+        if (!this.extension) {
+            draw();
+            return Promise.resolve(null);
+        }
+        const gl = this.gl;
+        const query = gl.createQuery();
+        gl.beginQuery(this.extension.TIME_ELAPSED_EXT, query);
+        draw();
+        gl.endQuery(this.extension.TIME_ELAPSED_EXT);
+        return new Promise((resolve) => this.pending.push({ query, resolve, polls: 0 }));
+    }
+
+    /** Settles the measurements whose results have arrived. Call from a later task than `measure`. */
+    poll() {
+        if (this.pending.length === 0) {
+            return;
+        }
+        const gl = this.gl;
+        const disjoint = gl.getParameter(this.extension.GPU_DISJOINT_EXT);
+        this.pending = this.pending.filter((entry) => {
+            const available = gl.getQueryParameter(entry.query, gl.QUERY_RESULT_AVAILABLE);
+            // A result that never arrives must not hold up whoever waits for it.
+            if (!available && !disjoint && ++entry.polls < 600) {
+                return true;
+            }
+            entry.resolve(available && !disjoint ? gl.getQueryParameter(entry.query, gl.QUERY_RESULT) / 1e6 : null);
+            gl.deleteQuery(entry.query);
+            return false;
+        });
     }
 }
 
@@ -252,30 +293,29 @@ export class Renderer {
         this.cachedPrograms = STRATEGIES.map((_, mode) =>
             link(gl, sources['cached.vert'], sources['cached.frag'], `#define MODE ${mode}`),
         );
+        // The same shaders, writing how much work each fragment did instead of its color.
+        this.costPrograms = STRATEGIES.map((_, mode) =>
+            link(gl, sources['cached.vert'], sources['cached.frag'], `#define MODE ${mode}\n#define COST 1`),
+        );
         this.referenceProgram = link(gl, sources['reference.vert'], sources['reference.frag']);
         this.presentProgram = link(gl, sources['present.vert'], sources['present.frag']);
 
         this.heap = new DataTexture(gl, dataWidth);
+        // One texel per quad. The vertex shaders read their quad from a texture by vertex index,
+        // rather than as an instance attribute: software renderers such as SwiftShader take
+        // longer per instance than for all of its fragments, which would hide what the fragment
+        // shaders cost.
+        this.quads = new DataTexture(gl, dataWidth);
+        this.referenceStrips = new DataTexture(gl, dataWidth);
         this.referenceAlphas = new DataTexture(gl, dataWidth);
         this.cached = new Frame(gl);
         this.reference = new Frame(gl);
+        // Counting work needs a render target that can hold more than 255 per pixel.
+        this.cost = gl.getExtension('EXT_color_buffer_float') ? new Frame(gl, true) : null;
+        this.timer = new GpuTimer(gl);
 
-        this.quads = new GrowableBuffer(gl);
-        this.quadArray = gl.createVertexArray();
-        gl.bindVertexArray(this.quadArray);
-        gl.enableVertexAttribArray(0);
-        gl.vertexAttribDivisor(0, 1);
-
-        this.stripBuffer = gl.createBuffer();
-        this.stripArray = gl.createVertexArray();
-        gl.bindVertexArray(this.stripArray);
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.stripBuffer);
-        gl.enableVertexAttribArray(0);
-        gl.vertexAttribIPointer(0, 4, gl.UNSIGNED_INT, 16, 0);
-        gl.vertexAttribDivisor(0, 1);
-
+        // No shader takes vertex attributes.
         this.emptyArray = gl.createVertexArray();
-        gl.bindVertexArray(null);
 
         this.draws = new Float64Array(0);
         this.levels = new Uint32Array(0);
@@ -295,6 +335,7 @@ export class Renderer {
         this.canvas.height = height;
         this.cached.resize(width, height);
         this.reference.resize(width, height);
+        this.cost?.resize(width, height);
     }
 
     /**
@@ -302,19 +343,17 @@ export class Renderer {
      * is zero unless objects were added or removed. An added object uploads its own data only.
      */
     syncScene(harness) {
-        const gl = this.gl;
         let bytes = 0;
         const firstTexel = harness.dirty_texel();
         if (firstTexel >= 0) {
             const firstQuad = harness.dirty_quad();
             const words = harness.heap_from(firstTexel);
-            const quads = harness.quads_from(firstQuad);
+            const quads = new Uint32Array(harness.quads_from(firstQuad).buffer);
             harness.mark_uploaded();
             this.heap.reserve(harness.heap_rows(), true);
             this.heap.upload(firstTexel, words);
-            this.quads.reserve(firstQuad * QUAD_BYTES + quads.byteLength);
-            gl.bindBuffer(gl.ARRAY_BUFFER, this.quads.buffer);
-            gl.bufferSubData(gl.ARRAY_BUFFER, firstQuad * QUAD_BYTES, quads);
+            this.quads.reserve(Math.ceil((firstQuad * QUAD_BYTES + quads.byteLength) / (this.quads.width * QUAD_BYTES)), true);
+            this.quads.upload(firstQuad, quads);
             bytes = words.byteLength + quads.byteLength;
         }
         this.draws = harness.draws();
@@ -338,17 +377,53 @@ export class Renderer {
      * strategy flattens curves, in device pixels.
      */
     renderCached(view, strategy, tolerance, showQuads) {
-        const gl = this.gl;
-        const { program, uniforms } = this.cachedPrograms[STRATEGIES.indexOf(strategy)];
         this.beginFrame(this.cached);
+        this.drawArtifacts(this.cachedPrograms[STRATEGIES.indexOf(strategy)], view, strategy, tolerance, showQuads);
+    }
+
+    /**
+     * Draws the artifacts like `renderCached`, but counts the work of every fragment instead of
+     * computing its color. Returns the totals over the frame: fragments shaded, curves visited,
+     * line pieces integrated and texels fetched. Returns `null` where float render targets are
+     * not supported.
+     */
+    renderCost(view, strategy, tolerance) {
+        if (!this.cost) {
+            return null;
+        }
+        const gl = this.gl;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.cost.framebuffer);
+        gl.viewport(0, 0, this.width, this.height);
+        gl.clearColor(0, 0, 0, 0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.enable(gl.BLEND);
+        // Overlapping layers add up.
+        gl.blendFunc(gl.ONE, gl.ONE);
+        this.drawArtifacts(this.costPrograms[STRATEGIES.indexOf(strategy)], view, strategy, tolerance, false);
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        const pixels = this.cost.read(this.width, this.height);
+        const totals = { fragments: 0, curves: 0, pieces: 0, fetches: 0 };
+        for (let i = 0; i < pixels.length; i += 4) {
+            totals.fragments += pixels[i];
+            totals.curves += pixels[i + 1];
+            totals.pieces += pixels[i + 2];
+            totals.fetches += pixels[i + 3];
+        }
+        return totals;
+    }
+
+    drawArtifacts({ program, uniforms }, view, strategy, tolerance, showQuads) {
+        const gl = this.gl;
         gl.useProgram(program);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, this.quads.texture);
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, this.heap.texture);
         gl.uniform1i(uniforms.u_data, 0);
+        gl.uniform1i(uniforms.u_quads, 1);
         gl.uniform2f(uniforms.u_viewport, this.width, this.height);
         gl.uniform1i(uniforms.u_show_quads, showQuads ? 1 : 0);
-        gl.bindVertexArray(this.quadArray);
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.quads.buffer);
+        gl.bindVertexArray(this.emptyArray);
 
         const draws = this.draws;
         for (let i = 0; i < draws.length; i += this.drawStride) {
@@ -394,43 +469,93 @@ export class Renderer {
                 draws[i + DRAW.color + 3] / 255,
             );
             gl.uniform1i(uniforms.u_even_odd, draws[i + DRAW.evenOdd]);
-            gl.vertexAttribIPointer(0, 4, gl.INT, QUAD_BYTES, firstQuad * QUAD_BYTES);
-            gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, quads);
+            gl.uniform1i(uniforms.u_first_quad, firstQuad);
+            gl.drawArrays(gl.TRIANGLES, 0, quads * QUAD_VERTICES);
         }
         gl.bindVertexArray(null);
     }
 
     /**
-     * Generates strips for `view` on the CPU, uploads and draws them. Returns the time spent
-     * generating them and the number of bytes uploaded.
+     * Generates strips for `view` on the CPU, uploads and draws them. Returns what
+     * `generateStrips` returns.
      */
     renderReference(harness, view, source, tolerance) {
-        const gl = this.gl;
+        const strips = this.generateStrips(harness, view, source, tolerance);
+        this.drawStrips(strips.instances, strips.alphas);
+        return strips;
+    }
+
+    /**
+     * Generates strips for `view` on the CPU. Returns the time that took, what `drawStrips`
+     * needs to upload and draw them, the number of bytes that uploads, and how many fragments
+     * and texel fetches drawing them takes.
+     */
+    generateStrips(harness, view, source, tolerance) {
         const start = performance.now();
         const sourceIndex = REFERENCES.indexOf(source);
         harness.build_reference(view.x, view.y, view.scale, this.width, this.height, sourceIndex, tolerance);
         const instances = harness.reference_instances();
         const alphas = harness.reference_alphas();
         const milliseconds = performance.now() - start;
+        // The coverage is padded to at least one texture row, even when there is nothing to draw.
+        const bytes = instances.length > 0 ? instances.byteLength + alphas.byteLength : 0;
+        // Strips are four pixels high. Only those with coverage fetch a texel per fragment.
+        let fragments = 0;
+        let fetches = 0;
+        for (let i = 0; i < instances.length; i += 4) {
+            const pixels = (instances[i + 1] & 0xffff) * TILE;
+            fragments += pixels;
+            fetches += instances[i + 1] >> 16 ? pixels : 0;
+        }
+        return { milliseconds, bytes, strips: instances.length / 4, fragments, fetches, instances, alphas };
+    }
 
+    /** Uploads the strips of a frame and draws them, as Vello GPU does every frame. */
+    drawStrips(instances, alphas) {
+        const gl = this.gl;
         this.referenceAlphas.reserve(alphas.length / (this.referenceAlphas.width * 4));
         this.referenceAlphas.upload(0, alphas);
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.stripBuffer);
-        gl.bufferData(gl.ARRAY_BUFFER, instances, gl.STREAM_DRAW);
+        this.referenceStrips.reserve(Math.ceil(instances.length / (this.referenceStrips.width * 4)));
+        this.referenceStrips.upload(0, instances);
 
         const { program, uniforms } = this.referenceProgram;
         this.beginFrame(this.reference);
         gl.useProgram(program);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, this.referenceStrips.texture);
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, this.referenceAlphas.texture);
         gl.uniform1i(uniforms.u_alphas, 0);
+        gl.uniform1i(uniforms.u_strips, 1);
         gl.uniform2f(uniforms.u_viewport, this.width, this.height);
-        gl.bindVertexArray(this.stripArray);
-        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, instances.length / 4);
+        gl.bindVertexArray(this.emptyArray);
+        gl.drawArrays(gl.TRIANGLES, 0, (instances.length / 4) * QUAD_VERTICES);
         gl.bindVertexArray(null);
-        // The coverage is padded to at least one texture row, even when there is nothing to draw.
-        const bytes = instances.length > 0 ? instances.byteLength + alphas.byteLength : 0;
-        return { milliseconds, bytes, strips: instances.length / 4 };
+    }
+
+    /**
+     * Times `draw`, which renders into `frame`, by the clock: the mean over `repeats` runs of
+     * the time until the GPU is done (`wall`), and of the part of it that the page spent
+     * submitting the draw calls (`submit`), in milliseconds. `gpu` is a promise of the time the
+     * GPU itself reports, or of `null`; it settles during a later `timer.poll()`.
+     */
+    time(frame, draw, repeats = 1) {
+        frame.finish();
+        let submitted;
+        const start = performance.now();
+        const gpu = this.timer.measure(() => {
+            for (let i = 0; i < repeats; i++) {
+                draw();
+            }
+            submitted = performance.now();
+        });
+        frame.finish();
+        const end = performance.now();
+        return {
+            wall: (end - start) / repeats,
+            submit: (submitted - start) / repeats,
+            gpu: gpu.then((milliseconds) => (milliseconds === null ? null : milliseconds / repeats)),
+        };
     }
 
     /** Shows the frames on the canvas. `split` is in device pixels from the left. */
@@ -445,8 +570,12 @@ export class Renderer {
         gl.bindTexture(gl.TEXTURE_2D, this.cached.texture);
         gl.activeTexture(gl.TEXTURE1);
         gl.bindTexture(gl.TEXTURE_2D, this.reference.texture);
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D, this.cost ? this.cost.texture : null);
         gl.uniform1i(uniforms.u_cached, 0);
         gl.uniform1i(uniforms.u_reference, 1);
+        gl.uniform1i(uniforms.u_cost, 2);
+        gl.uniform1f(uniforms.u_cost_scale, COST_SCALE);
         gl.uniform1i(uniforms.u_mode, DISPLAYS.indexOf(display));
         gl.uniform1f(uniforms.u_split, split);
         gl.uniform1f(uniforms.u_gain, gain);

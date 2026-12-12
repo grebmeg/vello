@@ -339,6 +339,22 @@ impl Scene {
         words
     }
 
+    /// The number of bytes the page uploads once for the objects, as a JSON object: `curves`
+    /// and `index` (lists, tile records and quads) for the curves strategy, and `strips` (strips,
+    /// their coverage and quads) for the alpha strategies.
+    pub fn memory_json(&self) -> String {
+        let (mut curves, mut index, mut strips) = (0, 0, 0);
+        for artifact in self.objects.iter().flat_map(|object| &object.artifacts) {
+            let sections = artifact.sections;
+            let strip_quads = artifact.stats.band_quads + artifact.stats.fill_quads;
+            let curve_quads = (artifact.quads.len() / 4) as u32 - strip_quads;
+            curves += (sections.lists - sections.curves) * 16;
+            index += (sections.end - sections.lists) * 16 + curve_quads * 16;
+            strips += sections.curves * 16 + strip_quads * 16;
+        }
+        format!(r#"{{"curves":{curves},"index":{index},"strips":{strips}}}"#)
+    }
+
     /// The objects as a JSON array, bottom-most first.
     pub fn objects_json(&self) -> String {
         let mut json = String::from("[");
