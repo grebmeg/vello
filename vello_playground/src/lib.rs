@@ -48,8 +48,8 @@ use vello_cpu::kurbo::Point;
 use vello_cpu::peniko::ImageAlphaType;
 use vello_cpu::{ImageSource, PixelMetadata, Pixmap};
 
-use crate::api::{ImageEntry, Output, Resources};
-use crate::canvas::{Canvas, Ctx};
+use crate::api::{ImageEntry, Output, Resource, Resources};
+use crate::canvas::{Canvas, Ctx, Font};
 use crate::rustish::NAMESPACE_SEPARATOR;
 
 /// The maximum number of script operations in one frame, which stops endless loops.
@@ -421,13 +421,28 @@ impl Playground {
         );
         self.resources.borrow_mut().entries.insert(
             id,
-            ImageEntry {
+            Resource::Image(ImageEntry {
                 source: ImageSource::Pixmap(Arc::new(pixmap)),
                 width,
                 height,
-            },
+            }),
         );
         Ok(())
+    }
+
+    /// Adds a font that scripts can draw text with after `ctx.set_font(Font::new(id))`,
+    /// replacing any resource with the same ID, and returns the font's full name.
+    ///
+    /// `bytes` holds a TrueType or OpenType font file, or a collection, of which the first font
+    /// is used.
+    pub fn add_font(&mut self, id: i64, bytes: Vec<u8>) -> Result<String, String> {
+        let font = Font::from_bytes(id, bytes)?;
+        let name = font.name.to_string();
+        self.resources
+            .borrow_mut()
+            .entries
+            .insert(id, Resource::Font(font));
+        Ok(name)
     }
 
     /// Removes the resource with ID `id`, returning whether there was one.

@@ -196,6 +196,163 @@ fn reports_missing_images() {
     assert_eq!(e.line, Some(1));
 }
 
+const INCONSOLATA: &[u8] = include_bytes!("../../assets/inconsolata/Inconsolata.ttf");
+
+/// Returns a playground with Inconsolata, a monospace font, uploaded with ID 3, and an image
+/// with ID 7.
+fn playground_with_font() -> Playground {
+    let mut playground = Playground::new();
+    let name = playground.add_font(3, INCONSOLATA.to_vec()).unwrap();
+    assert_eq!(name, "Inconsolata Regular");
+    playground.add_image(7, 1, 1, vec![255, 0, 0, 255]).unwrap();
+    playground
+}
+
+/// Runs `script` in [`playground_with_font`] and returns what it printed.
+#[track_caller]
+fn print_with_font(script: &str) -> Vec<String> {
+    playground_with_font()
+        .run(script, &FrameInputs::new(SIZE, SIZE))
+        .unwrap_or_else(|e| panic!("script failed: {e}"))
+        .output
+}
+
+#[test]
+fn measures_text_in_uploaded_fonts() {
+    let output = print_with_font(
+        r#"
+        let mono = Font::new(3);
+        println!("{}", measure_text("iii", 10.0, mono) == measure_text("WWW", 10.0, mono));
+        println!("{}", measure_text("iii", 10.0, 3) == measure_text("iii", 10.0, mono));
+        println!("{}", measure_text("iii", 10.0) == measure_text("WWW", 10.0));
+        println!("{}", ctx.measure_text("iii", 10.0) == measure_text("iii", 10.0));
+        ctx.set_font(mono);
+        println!("{}", ctx.measure_text("iii", 10.0) == measure_text("iii", 10.0, mono));
+        println!("{}", mono.line_height(20.0) == 2.0 * mono.line_height(10.0));
+        println!("{}", mono.ascent(10.0) > 0.0 && mono.descent(10.0) > 0.0);
+        println!("{} {}", mono.id, mono.name);
+        println!("{}", Font::default().id == ());
+        println!("{}", ctx.font());
+    "#,
+    );
+    assert_eq!(
+        output,
+        [
+            "true",
+            "true",
+            "false",
+            "true",
+            "true",
+            "true",
+            "true",
+            "3 Inconsolata Regular",
+            "true",
+            "Font::new(3) /* Inconsolata Regular */",
+        ]
+    );
+}
+
+#[test]
+fn draws_text_with_the_current_font() {
+    let render = |script: &str| {
+        let mut playground = playground_with_font();
+        playground
+            .run(script, &FrameInputs::new(SIZE, SIZE))
+            .unwrap_or_else(|e| panic!("script failed: {e}"));
+        playground.render_rgba().to_vec()
+    };
+    let text = r#"ctx.set_paint(css::WHITE); ctx.fill_text("Wg", 4.0, 40.0, 30.0);"#;
+    let roboto = render(text);
+    let inconsolata = render(&format!("ctx.set_font(Font::new(3)); {text}"));
+    let by_id = render(&format!("ctx.set_font(3); {text}"));
+    let reset = render(&format!(
+        "ctx.set_font(3); ctx.set_font(Font::default()); {text}"
+    ));
+    assert!(roboto.iter().any(|&c| c != 0), "the text draws nothing");
+    assert_ne!(roboto, inconsolata);
+    assert_eq!(inconsolata, by_id);
+    assert_eq!(roboto, reset);
+}
+
+#[test]
+fn resets_the_font_each_frame() {
+    let mut playground = playground_with_font();
+    let script = r#"
+        if frame == 0 { ctx.set_font(3); }
+        println!("{}", ctx.font().name);
+    "#;
+    let output = |playground: &mut Playground, frame| {
+        let inputs = FrameInputs {
+            frame,
+            ..FrameInputs::new(SIZE, SIZE)
+        };
+        let info = playground.run(script, &inputs).unwrap();
+        (info.output, info.resources)
+    };
+    assert_eq!(
+        output(&mut playground, 0),
+        (vec!["Inconsolata Regular".to_owned()], vec![3])
+    );
+    assert_eq!(
+        output(&mut playground, 1),
+        (vec!["Roboto".to_owned()], vec![])
+    );
+}
+
+#[test]
+fn reports_fonts_and_images_used_for_the_other_kind() {
+    let error = |script: &str| {
+        let e = playground_with_font()
+            .run(script, &FrameInputs::new(SIZE, SIZE))
+            .unwrap_err();
+        e.message
+    };
+    let message = error("ctx.draw_image(3, 0.0, 0.0);");
+    assert!(message.contains("resource 3 is a font"), "{message}");
+    let message = error("ctx.set_font(Font::new(7));");
+    assert!(message.contains("resource 7 is an image"), "{message}");
+    let message = error("ctx.set_font(4);");
+    assert!(
+        message.contains("no font with ID 4; the uploaded fonts have IDs [3]"),
+        "{message}"
+    );
+    let e = self::error("let font = Font::new(1);");
+    assert!(
+        e.message.contains("no font with ID 1; upload one"),
+        "{}",
+        e.message
+    );
+}
+
+#[test]
+fn rejects_files_that_are_not_fonts() {
+    let mut playground = Playground::new();
+    let e = playground.add_font(1, b"not a font".to_vec()).unwrap_err();
+    assert!(e.contains("not a TrueType or OpenType font"), "{e}");
+    let e = playground
+        .add_font(1, b"wOF2 compressed".to_vec())
+        .unwrap_err();
+    assert!(e.contains("WOFF and WOFF2"), "{e}");
+    assert!(playground.resource_ids().is_empty());
+}
+
+#[test]
+fn fonts_and_images_share_ids() {
+    let mut playground = playground_with_font();
+    playground.add_image(3, 1, 1, vec![0, 0, 255, 255]).unwrap();
+    assert_eq!(playground.resource_ids(), [3, 7]);
+    let e = playground
+        .run("ctx.set_font(3);", &FrameInputs::new(SIZE, SIZE))
+        .unwrap_err();
+    assert!(
+        e.message.contains("resource 3 is an image"),
+        "{}",
+        e.message
+    );
+    assert!(playground.remove_resource(3));
+    assert_eq!(playground.resource_ids(), [7]);
+}
+
 #[test]
 fn unpremultiplies_rendered_pixels() {
     let script =

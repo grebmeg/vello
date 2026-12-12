@@ -5,9 +5,10 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use skrifa::instance::{LocationRef, Size};
+use skrifa::string::StringId;
 use skrifa::{FontRef, MetadataProvider};
 use vello_cpu::filter_effects::Filter;
 use vello_cpu::kurbo::{Affine, BezPath, Point, Rect, Stroke};
@@ -17,6 +18,96 @@ use vello_cpu::{Glyph, PaintType, Pixmap, RenderContext, Resources};
 use crate::values::{ImagePaint, Res, error, is_finite_path};
 
 const ROBOTO: &[u8] = include_bytes!("../../assets/roboto/Roboto-Regular.ttf");
+
+/// The largest font file that can be uploaded, in bytes.
+const MAX_FONT_BYTES: usize = 32 << 20;
+
+/// A font that scripts draw text with: the bundled Roboto, or an uploaded font.
+///
+/// Clones share the font data, so that the renderer's glyph caches, which are keyed by the data,
+/// stay warm across frames.
+#[derive(Clone, Debug)]
+pub(crate) struct Font {
+    /// The ID of the uploaded font, or `None` for the bundled font.
+    pub(crate) id: Option<i64>,
+    pub(crate) data: FontData,
+    /// The full name from the font's naming table, such as "Inconsolata Regular".
+    pub(crate) name: Arc<str>,
+}
+
+impl Font {
+    /// Returns the bundled Roboto.
+    pub(crate) fn bundled() -> Self {
+        static BUNDLED: LazyLock<Font> = LazyLock::new(|| {
+            Font::parse(None, Blob::new(Arc::new(ROBOTO))).expect("the bundled font is valid")
+        });
+        BUNDLED.clone()
+    }
+
+    /// Reads the first font in a TrueType or OpenType font file or collection.
+    pub(crate) fn from_bytes(id: i64, bytes: Vec<u8>) -> Result<Self, String> {
+        if bytes.len() > MAX_FONT_BYTES {
+            return Err(format!("fonts must be at most {} MB", MAX_FONT_BYTES >> 20));
+        }
+        if bytes.starts_with(b"wOFF") || bytes.starts_with(b"wOF2") {
+            return Err("WOFF and WOFF2 fonts are not supported; upload a TTF or OTF file".into());
+        }
+        Self::parse(Some(id), Blob::new(Arc::new(bytes)))
+    }
+
+    fn parse(id: Option<i64>, blob: Blob<u8>) -> Result<Self, String> {
+        let font = FontRef::from_index(blob.data(), 0)
+            .map_err(|_| "this is not a TrueType or OpenType font".to_owned())?;
+        if font.charmap().mappings().next().is_none() {
+            return Err("the font maps no characters to glyphs".into());
+        }
+        let name = [StringId::FULL_NAME, StringId::FAMILY_NAME]
+            .into_iter()
+            .find_map(|id| font.localized_strings(id).english_or_first())
+            .map_or_else(|| "Unnamed font".to_owned(), |name| name.to_string());
+        Ok(Self {
+            id,
+            data: FontData::new(blob, 0),
+            name: name.into(),
+        })
+    }
+
+    fn font_ref(&self) -> FontRef<'_> {
+        FontRef::from_index(self.data.data.data(), self.data.index)
+            .expect("fonts are validated when they are created")
+    }
+
+    /// Returns the distance from the baseline to the top of the tallest glyphs at font size
+    /// `size`, as a positive number.
+    pub(crate) fn ascent(&self, size: f32) -> f64 {
+        let metrics = self
+            .font_ref()
+            .metrics(Size::new(size), LocationRef::default());
+        f64::from(metrics.ascent)
+    }
+
+    /// Returns the distance from the baseline to the bottom of the lowest glyphs at font size
+    /// `size`, as a positive number.
+    pub(crate) fn descent(&self, size: f32) -> f64 {
+        let metrics = self
+            .font_ref()
+            .metrics(Size::new(size), LocationRef::default());
+        f64::from(-metrics.descent)
+    }
+
+    /// Returns the distance between the baselines of consecutive lines at font size `size`.
+    pub(crate) fn line_height(&self, size: f32) -> f64 {
+        let metrics = self
+            .font_ref()
+            .metrics(Size::new(size), LocationRef::default());
+        f64::from(metrics.ascent - metrics.descent + metrics.leading)
+    }
+
+    /// Returns the width of the widest line of `text` at font size `size`.
+    pub(crate) fn measure(&self, text: &str, size: f32) -> f64 {
+        measure_text(&self.font_ref(), text, size)
+    }
+}
 
 /// The maximum number of draw calls in a frame, which keeps a runaway loop from making the
 /// renderer run out of memory.
@@ -36,7 +127,8 @@ enum Pushed {
 pub(crate) struct Canvas {
     ctx: RenderContext,
     resources: Resources,
-    font: FontData,
+    /// The font that text is drawn with, which is reset to the bundled font each frame.
+    font: Font,
     /// Maps the script's logical pixels to device pixels.
     root: Affine,
     /// The transform set by the script, before `root` is applied.
@@ -70,7 +162,7 @@ impl Canvas {
         Self {
             ctx: RenderContext::new(1, 1),
             resources: Resources::new(),
-            font: FontData::new(Blob::new(Arc::new(ROBOTO)), 0),
+            font: Font::bundled(),
             root: Affine::IDENTITY,
             transform: Affine::IDENTITY,
             stack: Vec::new(),
@@ -99,6 +191,7 @@ impl Canvas {
         self.transform = Affine::IDENTITY;
         self.ctx.set_transform(self.root);
         self.stack.clear();
+        self.font = Font::bundled();
         self.draw_calls = 0;
         self.width = f64::from(width) / scale;
         self.height = f64::from(height) / scale;
@@ -340,7 +433,15 @@ impl Canvas {
         }
     }
 
-    /// Draws `text` with the bundled Roboto font, with its baseline starting at `origin`.
+    pub(crate) fn font(&self) -> &Font {
+        &self.font
+    }
+
+    pub(crate) fn set_font(&mut self, font: Font) {
+        self.font = font;
+    }
+
+    /// Draws `text` with the current font, with its baseline starting at `origin`.
     pub(crate) fn draw_text(
         &mut self,
         text: &str,
@@ -352,10 +453,10 @@ impl Canvas {
         if !(origin.is_finite() && size.is_finite() && size > 0.0) {
             return Ok(());
         }
-        let glyphs = layout_text(text, origin, size);
+        let glyphs = layout_text(&self.font.font_ref(), text, origin, size);
         let run = self
             .ctx
-            .glyph_run(&mut self.resources, &self.font)
+            .glyph_run(&mut self.resources, &self.font.data)
             .font_size(size);
         let result = if stroke {
             run.stroke_glyphs(glyphs.into_iter())
@@ -366,15 +467,10 @@ impl Canvas {
     }
 }
 
-fn font() -> FontRef<'static> {
-    FontRef::new(ROBOTO).expect("the bundled font is valid")
-}
-
 /// Lays out `text` on a line starting at `origin`, without shaping or kerning.
 ///
 /// Each `\n` starts a new line.
-fn layout_text(text: &str, origin: Point, size: f32) -> Vec<Glyph> {
-    let font = font();
+fn layout_text(font: &FontRef<'_>, text: &str, origin: Point, size: f32) -> Vec<Glyph> {
     let size = Size::new(size);
     let charmap = font.charmap();
     let metrics = font.metrics(size, LocationRef::default());
@@ -405,8 +501,7 @@ fn layout_text(text: &str, origin: Point, size: f32) -> Vec<Glyph> {
 }
 
 /// Returns the width of the widest line of `text` at font size `size`.
-pub(crate) fn measure_text(text: &str, size: f32) -> f64 {
-    let font = font();
+fn measure_text(font: &FontRef<'_>, text: &str, size: f32) -> f64 {
     let charmap = font.charmap();
     let glyph_metrics = font.glyph_metrics(Size::new(size), LocationRef::default());
     text.split('\n')

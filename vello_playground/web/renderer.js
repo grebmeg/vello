@@ -3,7 +3,7 @@
 
 // Runs scenes in a worker (see worker.js), one frame at a time, and decodes images for it. The
 // worker is replaced when it crashes or a frame takes too long, and the replacement gets the
-// same resources.
+// same resources: images and fonts, which share one set of IDs.
 
 /** A frame that takes longer than this is assumed to be stuck, and the worker is replaced. */
 export const WATCHDOG_MS = 8000;
@@ -22,8 +22,13 @@ export class Renderer {
    */
   constructor({ onReady = () => {}, onCrash = () => {}, onResourceError = () => {} } = {}) {
     this.callbacks = { onReady, onCrash, onResourceError };
-    /** @type {Map<number, {id, width, height, rgba: Uint8ClampedArray}>} */
+    /**
+     * @type {Map<number, {kind: 'image', id, width, height, rgba: Uint8ClampedArray}
+     *   | {kind: 'font', id, bytes: Uint8Array}>}
+     */
     this.resources = new Map();
+    /** The fonts that the worker hasn't accepted or rejected yet, by ID. */
+    this.pendingFonts = new Map();
     this.queue = [];
     this.inFlight = null;
     this.seq = 0;
@@ -52,8 +57,23 @@ export class Renderer {
 
   /** Adds or replaces an image; `rgba` holds unpremultiplied RGBA8 pixels. */
   setImage(image) {
-    this.resources.set(image.id, image);
-    this.sendImage(image);
+    const resource = { kind: 'image', ...image };
+    this.resources.set(image.id, resource);
+    this.send(resource);
+  }
+
+  /**
+   * Adds or replaces a font, whose `bytes` hold a TrueType or OpenType file.
+   *
+   * @returns {Promise<string>} the font's name, which rejects if the file is not a font that
+   *   scripts can use.
+   */
+  setFont({ id, bytes }) {
+    const resource = { kind: 'font', id, bytes };
+    this.resources.set(id, resource);
+    const accepted = new Promise((resolve, reject) => this.pendingFonts.set(id, { resolve, reject }));
+    this.send(resource);
+    return accepted;
   }
 
   removeResource(id) {
@@ -90,12 +110,12 @@ export class Renderer {
       case 'ready':
         this.workerReady = true;
         this.examples = message.examples;
-        for (const image of this.resources.values()) this.sendImage(image);
+        for (const resource of this.resources.values()) this.send(resource);
         this.callbacks.onReady(message.examples);
         this.pump();
         break;
-      case 'image':
-        if (message.error) this.callbacks.onResourceError(message.id, message.error);
+      case 'resource':
+        this.onResource(message);
         break;
       case 'frame':
         this.onFrame(message);
@@ -106,10 +126,28 @@ export class Renderer {
     }
   }
 
-  sendImage(image) {
+  onResource({ id, name, error }) {
+    if (error) this.resources.delete(id);
+    const pending = this.pendingFonts.get(id);
+    this.pendingFonts.delete(id);
+    if (pending) {
+      if (error) pending.reject(new Error(error));
+      else pending.resolve(name);
+    } else if (error) {
+      this.callbacks.onResourceError(id, error);
+    }
+  }
+
+  send(resource) {
     if (!this.workerReady) return;
-    const rgba = image.rgba.slice().buffer;
-    this.worker.postMessage({ type: 'image', id: image.id, width: image.width, height: image.height, rgba }, [rgba]);
+    if (resource.kind === 'font') {
+      const bytes = resource.bytes.slice().buffer;
+      this.worker.postMessage({ type: 'font', id: resource.id, bytes }, [bytes]);
+    } else {
+      const { id, width, height } = resource;
+      const rgba = resource.rgba.slice().buffer;
+      this.worker.postMessage({ type: 'image', id, width, height, rgba }, [rgba]);
+    }
   }
 
   pump() {

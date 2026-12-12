@@ -51,6 +51,7 @@
         <li><a href="#layers">Clips, layers and blending</a></li>
         <li><a href="#images">Images</a></li>
         <li><a href="#text">Text</a></li>
+        <li><a href="#fonts">Fonts</a></li>
         <li><a href="#filters">Filters and shadows</a></li>
         <li><a href="#animation">Animation</a></li>
         <li><a href="#interaction">Interaction</a></li>
@@ -534,6 +535,45 @@ ctx.stroke_path(&Line::new((x, baseline), (x + w, baseline)));
 
 ctx.set_paint(css::WHITE.with_alpha(0.8));
 ctx.stroke_text("Outlined text,\non two lines", (20.0, height - 44.0), 22.0);
+</script>
+        </figure>
+      </section>
+
+      <section id="fonts">
+        <h2>Fonts</h2>
+        <p>
+          Fonts are resources, like images: in the playground, upload a TrueType or OpenType font
+          in the Resources panel, and it gets an ID that is shared with the images.
+          <code>ctx.set_font(Font::new(id))</code>, or just <code>ctx.set_font(id)</code>, draws
+          the text after it in that font until the end of the frame, and
+          <code>Font::default()</code> goes back to Roboto. A font's <code>ascent</code> and
+          <code>descent</code> at a size tell how far its glyphs reach above and below the
+          baseline, which is what you need to center text vertically or to draw a box around it.
+          This page has no uploads, so the example uses the bundled font.
+        </p>
+        <figure data-height="220">
+<script type="text/x-vello-scene">
+let font = Font::default(); // Font::new(id) in the playground
+ctx.set_font(font);
+let label = "Centered";
+let size = (height * 0.3).min(width / 6.0);
+let w = ctx.measure_text(label, size);
+let h = font.ascent(size) + font.descent(size);
+let x = (width - w) / 2.0;
+let baseline = (height - h) / 2.0 + font.ascent(size);
+
+// The box from the ascent to the descent, with the baseline inside it.
+ctx.set_paint(css::DODGER_BLUE.with_alpha(0.25));
+ctx.fill_rect(&Rect::new(x, baseline - font.ascent(size), x + w, baseline + font.descent(size)));
+ctx.set_stroke(1.0);
+ctx.set_paint(css::GOLD.with_alpha(0.7));
+ctx.stroke_path(&Line::new((x, baseline), (x + w, baseline)));
+
+ctx.set_paint(css::WHITE);
+ctx.fill_text(label, (x, baseline), size);
+ctx.set_paint(css::WHITE.with_alpha(0.6));
+ctx.fill_text(format!("{}, line height {}", font.name, font.line_height(size).round() as i64),
+    (16.0, height - 16.0), 14.0);
 </script>
         </figure>
       </section>

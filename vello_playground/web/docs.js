@@ -169,8 +169,9 @@ ctx.reset_paint_transform();`,
   },
   {
     title: 'Text',
-    text: `Text uses Roboto. The origin is the start of the first line's baseline;
-      <code>measure_text</code> returns the width of the widest line.`,
+    text: `Text uses Roboto until <code>ctx.set_font</code> picks another font. The origin is the
+      start of the first line's baseline; <code>measure_text</code> returns the width of the
+      widest line, and <code>ctx.measure_text</code> measures in the current font.`,
     code: `let label = "Hello, Vello!";
 let size = 40.0;
 let w = measure_text(label, size);
@@ -178,6 +179,28 @@ ctx.set_paint(css::WHITE);
 ctx.fill_text(label, ((width - w) / 2.0, height / 2.0), size);
 ctx.set_stroke(1.5);
 ctx.stroke_text("Outlined\\nand on two lines", 40.0, 60.0, 28.0);`,
+  },
+  {
+    title: 'Fonts',
+    text: `Upload a TTF or OTF font in the Resources panel to give it an ID, like an image, and
+      pick it with <code>ctx.set_font(Font::new(id))</code> or just <code>ctx.set_font(id)</code>.
+      The font applies to the text drawn after it, until the end of the frame;
+      <code>Font::default()</code> is Roboto. A font knows its <code>name</code>, and its
+      <code>ascent</code>, <code>descent</code> and <code>line_height</code> at a size, and
+      <code>measure_text(text, size, font)</code> measures in any font.`,
+    code: `let font = Font::default(); // or Font::new(id) with the ID of an uploaded font
+ctx.set_font(font);
+let size = 40.0;
+let text = font.name;
+let x = 40.0;
+let baseline = 90.0;
+let bounds = Rect::new(x, baseline - font.ascent(size),
+    x + ctx.measure_text(text, size), baseline + font.descent(size));
+ctx.set_paint(css::ORCHID.with_alpha(0.3));
+ctx.fill_rect(&bounds);
+ctx.set_paint(css::WHITE);
+ctx.fill_text(text, (x, baseline), size);
+println!("{}: line height {}", font, font.line_height(size));`,
   },
   {
     title: 'Filters and shadows',

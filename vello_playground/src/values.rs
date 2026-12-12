@@ -86,6 +86,7 @@ pub(crate) fn type_name(value: &Dynamic) -> &'static str {
         Color => "Color",
         Gradient => "Gradient",
         ImagePaint => "Image",
+        crate::canvas::Font => "Font",
         Filter => "Filter",
         BlendMode => "BlendMode",
         EnumValue => "enum value",

@@ -31,10 +31,13 @@ of them. The [gallery](https://linebender.org/vello/playground/gallery.html) sho
 examples, including scenes such as charts, user interfaces and maps from `scripts/gallery/`, and
 opens them in the playground with links such as `#example=bar-chart`.
 
-Uploaded images get an ID, shown in the Resources panel, which scripts use as `Image::new(id)`.
-Image 0 is a bundled photo. Uploads are kept in the browser's IndexedDB.
+Uploaded images and fonts get an ID, shown in the Resources panel, which scripts use as
+`Image::new(id)` or `Font::new(id)`; images and fonts share one set of IDs. Image 0 is a bundled
+photo, and text uses the bundled Roboto until `ctx.set_font` picks another font. Fonts can be
+TrueType or OpenType files or collections; text is laid out without shaping. Uploads are kept in
+the browser's IndexedDB.
 
-Share copies a link that reproduces the frame on screen: the code, the uploaded images it draws,
+Share copies a link that reproduces the frame on screen: the code, the uploaded resources it uses,
 the canvas size and pixel ratio, the time, the frame number and the mouse. Everything is
 compressed into the URL fragment, so nothing is uploaded anywhere. Opening the link renders at the
 shared size until you click the size in the preview bar.

@@ -27,7 +27,7 @@ use vello_cpu::peniko::{
 };
 use vello_cpu::{Image, ImageSource};
 
-use crate::canvas::{Ctx, measure_text};
+use crate::canvas::{Ctx, Font};
 use crate::rustish::NAMESPACE_SEPARATOR;
 use crate::values::{
     Color, EnumValue, ImagePaint, Res, blend_mode, color, error, int, num, num_f32, paint,
@@ -42,11 +42,39 @@ pub(crate) struct ImageEntry {
     pub(crate) height: u16,
 }
 
+/// A resource uploaded to the playground. Images and fonts share one set of IDs.
+#[derive(Clone, Debug)]
+pub(crate) enum Resource {
+    Image(ImageEntry),
+    Font(Font),
+}
+
 /// The uploaded resources, and the IDs that scripts have looked up since `used` was last cleared.
 #[derive(Debug, Default)]
 pub(crate) struct ResourceStore {
-    pub(crate) entries: HashMap<i64, ImageEntry>,
+    pub(crate) entries: HashMap<i64, Resource>,
     pub(crate) used: BTreeSet<i64>,
+}
+
+impl ResourceStore {
+    /// Explains that there is no `kind` ("image" or "font") with ID `id`.
+    fn missing(&self, kind: &str, id: i64) -> String {
+        let mut ids: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|(_, resource)| match resource {
+                Resource::Image(_) => kind == "image",
+                Resource::Font(_) => kind == "font",
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        ids.sort_unstable();
+        if ids.is_empty() {
+            format!("there is no {kind} with ID {id}; upload one in the Resources panel first")
+        } else {
+            format!("there is no {kind} with ID {id}; the uploaded {kind}s have IDs {ids:?}")
+        }
+    }
 }
 
 pub(crate) type Resources = Rc<RefCell<ResourceStore>>;
@@ -93,6 +121,7 @@ pub(crate) fn register(engine: &mut Engine, resources: &Resources, output: &Outp
     register_paints(engine, resources);
     register_render_context(engine);
     register_draw_image(engine, resources);
+    register_fonts(engine, resources);
     register_math(engine);
     register_output(engine, output);
 }
@@ -1148,14 +1177,15 @@ fn image_placement(image: &ImagePaint, at: &Dynamic) -> Res<Affine> {
 
 fn lookup_image(resources: &Resources, id: i64) -> Res<ImagePaint> {
     let store = &mut *resources.borrow_mut();
-    let Some(entry) = store.entries.get(&id) else {
-        let mut ids: Vec<_> = store.entries.keys().copied().collect();
-        ids.sort_unstable();
-        return error(if ids.is_empty() {
-            format!("there is no image with ID {id}; upload an image in the Resources panel first")
-        } else {
-            format!("there is no image with ID {id}; the uploaded images have IDs {ids:?}")
-        });
+    let entry = match store.entries.get(&id) {
+        Some(Resource::Image(entry)) => entry,
+        Some(Resource::Font(_)) => {
+            return error(format!(
+                "resource {id} is a font, not an image; draw text with it after \
+                 `ctx.set_font(Font::new({id}))`"
+            ));
+        }
+        None => return error(store.missing("image", id)),
     };
     store.used.insert(id);
     Ok(ImagePaint {
@@ -1322,6 +1352,112 @@ fn register_draw_image(engine: &mut Engine, resources: &Resources) {
     );
 }
 
+/// Registers `Font`, the render context's font, and `measure_text`, which need the uploaded fonts
+/// to accept a font ID.
+fn register_fonts(engine: &mut Engine, resources: &Resources) {
+    engine.register_type_with_name::<Font>("Font");
+    let font_string = |f: &mut Font| match f.id {
+        Some(id) => format!("Font::new({id}) /* {} */", f.name),
+        None => format!("Font::default() /* {} */", f.name),
+    };
+    engine.register_fn("to_string", font_string);
+    engine.register_fn("to_debug", font_string);
+
+    let res = resources.clone();
+    module(engine, "Font", move |m| {
+        m.set_native_fn("new", move |id: Dynamic| -> Res<Font> {
+            lookup_font(&res, int(&id)?)
+        });
+        m.set_native_fn("default", Font::bundled);
+    });
+    engine.register_get("id", |f: &mut Font| {
+        f.id.map_or(Dynamic::UNIT, Dynamic::from_int)
+    });
+    engine.register_get("name", |f: &mut Font| f.name.to_string());
+    type Metric = fn(&Font, f32) -> f64;
+    let metrics: [(&str, Metric); 3] = [
+        ("ascent", Font::ascent),
+        ("descent", Font::descent),
+        ("line_height", Font::line_height),
+    ];
+    for (name, metric) in metrics {
+        engine.register_fn(name, move |f: &mut Font, size: Dynamic| -> Res<FLOAT> {
+            at_size(&size, |size| metric(f, size))
+        });
+    }
+
+    let res = resources.clone();
+    engine.register_fn("set_font", move |c: &mut Ctx, f: Dynamic| -> Res<()> {
+        let font = font_value(&f, &res)?;
+        c.0.borrow_mut().set_font(font);
+        Ok(())
+    });
+    engine.register_fn("font", |c: &mut Ctx| c.0.borrow().font().clone());
+    engine.register_fn(
+        "measure_text",
+        |c: &mut Ctx, text: Dynamic, size: Dynamic| -> Res<FLOAT> {
+            let font = c.0.borrow().font().clone();
+            at_size(&size, |size| font.measure(&text.to_string(), size))
+        },
+    );
+    engine.register_fn(
+        "measure_text",
+        |text: Dynamic, size: Dynamic| -> Res<FLOAT> {
+            at_size(&size, |size| {
+                Font::bundled().measure(&text.to_string(), size)
+            })
+        },
+    );
+    let res = resources.clone();
+    engine.register_fn(
+        "measure_text",
+        move |text: Dynamic, size: Dynamic, f: Dynamic| -> Res<FLOAT> {
+            let font = font_value(&f, &res)?;
+            at_size(&size, |size| font.measure(&text.to_string(), size))
+        },
+    );
+}
+
+/// Returns `measure(size)` for a text size, or zero if `size` is not positive, since text of
+/// such a size draws nothing.
+fn at_size(size: &Dynamic, measure: impl FnOnce(f32) -> f64) -> Res<FLOAT> {
+    let size = num_f32(size)?;
+    Ok(if size.is_finite() && size > 0.0 {
+        measure(size)
+    } else {
+        0.0
+    })
+}
+
+fn lookup_font(resources: &Resources, id: i64) -> Res<Font> {
+    let store = &mut *resources.borrow_mut();
+    let font = match store.entries.get(&id) {
+        Some(Resource::Font(font)) => font.clone(),
+        Some(Resource::Image(_)) => {
+            return error(format!(
+                "resource {id} is an image, not a font; draw it with `ctx.draw_image({id}, \
+                 (0.0, 0.0))`"
+            ));
+        }
+        None => return error(store.missing("font", id)),
+    };
+    store.used.insert(id);
+    Ok(font)
+}
+
+fn font_value(value: &Dynamic, resources: &Resources) -> Res<Font> {
+    if let Some(font) = value.read_lock::<Font>() {
+        return Ok(font.clone());
+    }
+    match value.clone().try_cast::<INT>() {
+        Some(id) => lookup_font(resources, id),
+        None => error(format!(
+            "expected a Font or a font ID, found {}",
+            type_name(value)
+        )),
+    }
+}
+
 fn finite_path(value: &Dynamic) -> Res<BezPath> {
     let path = shape(value)?;
     if crate::values::is_finite_path(&path) {
@@ -1453,17 +1589,6 @@ fn register_math(engine: &mut Engine) {
     engine.register_fn("noise", |x: Dynamic, y: Dynamic| -> Res<FLOAT> {
         Ok(value_noise(num(&x)?, num(&y)?))
     });
-    engine.register_fn(
-        "measure_text",
-        |text: Dynamic, size: Dynamic| -> Res<FLOAT> {
-            let size = num_f32(&size)?;
-            Ok(if size.is_finite() && size > 0.0 {
-                measure_text(&text.to_string(), size)
-            } else {
-                0.0
-            })
-        },
-    );
 
     // Assignment already copies values, so `clone` only needs to exist for Rust code.
     engine.register_fn("clone", |v: &mut Dynamic| v.clone());

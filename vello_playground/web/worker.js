@@ -18,15 +18,23 @@ function crash(error) {
   playground = null;
 }
 
+/** Runs `add`, which adds the resource with ID `id`, and reports whether it worked. */
+function addResource(id, add) {
+  try {
+    const name = add();
+    self.postMessage({ type: 'resource', id, name });
+  } catch (error) {
+    if (panicMessage) return crash(error);
+    self.postMessage({ type: 'resource', id, error: String(error.message ?? error) });
+  }
+}
+
 const handlers = {
   image({ id, width, height, rgba }) {
-    try {
-      playground.add_image(id, width, height, new Uint8Array(rgba));
-      self.postMessage({ type: 'image', id });
-    } catch (error) {
-      if (panicMessage) return crash(error);
-      self.postMessage({ type: 'image', id, error: String(error.message ?? error) });
-    }
+    addResource(id, () => playground.add_image(id, width, height, new Uint8Array(rgba)));
+  },
+  font({ id, bytes }) {
+    addResource(id, () => playground.add_font(id, new Uint8Array(bytes)));
   },
   removeResource({ id }) {
     playground.remove_resource(id);

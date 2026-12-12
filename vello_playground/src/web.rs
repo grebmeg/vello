@@ -63,6 +63,14 @@ impl WasmPlayground {
             .map_err(|e| JsError::new(&e))
     }
 
+    /// Adds a font that scripts can draw text with, and returns its name; see
+    /// [`Playground::add_font`].
+    pub fn add_font(&mut self, id: u32, bytes: Vec<u8>) -> Result<String, JsError> {
+        self.inner
+            .add_font(i64::from(id), bytes)
+            .map_err(|e| JsError::new(&e))
+    }
+
     /// Removes the resource with the given ID, if there is one.
     pub fn remove_resource(&mut self, id: u32) {
         self.inner.remove_resource(i64::from(id));

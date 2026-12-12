@@ -41,7 +41,11 @@ const state = {
   error: null,
   /** Frames wait for the stored resources, so that scripts using them don't fail at first. */
   resourcesLoaded: false,
-  /** @type {Map<number, {id, name, width, height, rgba: Uint8ClampedArray, blob, url, bundled}>} */
+  /**
+   * Images (`kind: 'image'`, with `width`, `height` and `rgba`) and fonts (`kind: 'font'`, with
+   * `bytes`, `family` and `cssFamily`), by ID.
+   * @type {Map<number, {kind, id, name, blob, url, bundled}>}
+   */
   resources: new Map(),
   nextResourceId: 1,
   fps: 0,
@@ -117,7 +121,7 @@ function startRenderer() {
       state.crashedSource = state.runSource;
       showError({ message, crash: true });
     },
-    onResourceError: (id, message) => toast(`Image ${id} could not be added: ${message}`),
+    onResourceError: (id, message) => toast(`Resource ${id} could not be added: ${message}`),
   });
 }
 
@@ -445,11 +449,21 @@ async function compressImage(image, quality) {
   return blob.type === 'image/webp' ? blob : null;
 }
 
-const listIds = (noun, ids) => `${noun}${ids.length > 1 ? 's' : ''} ${ids.join(', ')}`;
+/** Lists `resources` (`{ kind, id }`) by kind, as in "images 1, 2 and font 3". */
+function listResources(resources, capital = false) {
+  const text = ['image', 'font']
+    .flatMap((kind) => {
+      const ids = resources.filter((r) => r.kind === kind).map((r) => r.id).sort((a, b) => a - b);
+      return ids.length ? [`${kind}${ids.length > 1 ? 's' : ''} ${ids.join(', ')}`] : [];
+    })
+    .join(' and ');
+  return capital ? text[0].toUpperCase() + text.slice(1) : text;
+}
 
 /**
- * Builds a link that reproduces the frame on screen, with the uploaded images it draws. Images
- * that would make the link too long are compressed, and then left out, which `notes` explains.
+ * Builds a link that reproduces the frame on screen, with the uploaded resources it uses. Images
+ * that would make the link too long are compressed, and then resources are left out, which
+ * `notes` explains.
  */
 async function shareLink() {
   const scene = { v: SCENE_VERSION, code: editor.value };
@@ -465,13 +479,13 @@ async function shareLink() {
       paused: !state.playing,
     });
   }
-  // Until the code in the editor has drawn a frame, the images it uses are unknown.
+  // Until the code in the editor has drawn a frame, the resources it uses are unknown.
   const ids = state.usedResourcesSource === editor.value ? state.usedResources : state.resources.keys();
   let files = [...ids]
     .sort((a, b) => a - b)
     .map((id) => state.resources.get(id))
-    .filter((image) => image && !image.bundled)
-    .map((image) => ({ id: image.id, name: image.name, blob: image.blob, image }));
+    .filter((resource) => resource && !resource.bundled)
+    .map((resource) => ({ kind: resource.kind, id: resource.id, name: resource.name, blob: resource.blob, resource }));
 
   const base = `${location.origin}${location.pathname}#scene=`;
   let encoded = await encodeScene(scene, files);
@@ -480,7 +494,8 @@ async function shareLink() {
   if (!fits()) {
     for (const quality of [0.9, 0.75, 0.5]) {
       files = await Promise.all(files.map(async (file) => {
-        const smaller = await compressImage(file.image, quality);
+        if (file.kind !== 'image') return file;
+        const smaller = await compressImage(file.resource, quality);
         return smaller && smaller.size < file.blob.size ? { ...file, blob: smaller } : file;
       }));
       encoded = await encodeScene(scene, files);
@@ -490,25 +505,25 @@ async function shareLink() {
     while (!fits() && files.length > 0) {
       const largest = files.reduce((a, b) => (b.blob.size > a.blob.size ? b : a));
       files = files.filter((file) => file !== largest);
-      dropped.push(largest.id);
+      dropped.push(largest);
       encoded = await encodeScene(scene, files);
     }
-    const compressed = files.filter((file) => file.blob !== file.image.blob).map((file) => file.id);
+    const compressed = files.filter((file) => file.blob !== file.resource.blob);
     if (compressed.length) {
-      notes.push(`${listIds('Image', compressed)} ${compressed.length > 1 ? 'were' : 'was'} compressed to fit, so pixels may differ slightly.`);
+      notes.push(`${listResources(compressed, true)} ${compressed.length > 1 ? 'were' : 'was'} compressed to fit, so pixels may differ slightly.`);
     }
     if (dropped.length) {
-      notes.push(`${listIds('Image', dropped.sort((a, b) => a - b))} ${dropped.length > 1 ? 'are' : 'is'} too large to include.`);
+      notes.push(`${listResources(dropped, true)} ${dropped.length > 1 ? 'are' : 'is'} too large to include.`);
     }
   }
-  return { url: base + encoded, imageIds: files.map((file) => file.id), notes };
+  return { url: base + encoded, files, notes };
 }
 
 $('share').addEventListener('click', async () => {
-  const { url, imageIds, notes } = await shareLink();
+  const { url, files, notes } = await shareLink();
   history.replaceState(null, '', url);
   const size = url.length < 1024 ? `${url.length} characters` : `${Math.round(url.length / 1024)} KB`;
-  const details = imageIds.length ? `${size}, with ${listIds('image', imageIds)}` : size;
+  const details = files.length ? `${size}, with ${listResources(files)}` : size;
   const note = notes.length ? ` ${notes.join(' ')}` : '';
   try {
     await navigator.clipboard.writeText(url);
@@ -556,32 +571,42 @@ async function sameBytes(a, b) {
 }
 
 /**
- * Adds the images of a shared scene with the IDs that its code uses. Stored images with those IDs
- * move to new IDs, so that nothing is lost.
+ * Adds the resources of a shared scene with the IDs that its code uses. Stored resources with
+ * those IDs move to new IDs, so that nothing is lost.
  */
-async function addSharedImages(images) {
+async function addSharedResources(shared) {
   const moved = [];
   const failed = [];
-  for (const image of images) state.nextResourceId = Math.max(state.nextResourceId, image.id + 1);
-  for (const { id, name, blob } of images) {
-    const existing = state.resources.get(id);
-    if (existing && (await sameBytes(existing.blob, blob))) continue;
-    let decoded;
+  for (const { id } of shared) state.nextResourceId = Math.max(state.nextResourceId, id + 1);
+  for (const record of shared) {
+    const existing = state.resources.get(record.id);
+    if (existing?.kind === record.kind && (await sameBytes(existing.blob, record.blob))) continue;
+    let resource;
     try {
-      decoded = await decodeImage(blob);
+      resource = await readResource(record);
     } catch {
-      failed.push(id);
+      failed.push(record);
       continue;
     }
     if (existing) {
       const newId = state.nextResourceId++;
-      state.resources.delete(id);
-      addImage({ ...existing, id: newId });
-      resourceDb.put({ id: newId, name: existing.name, blob: existing.blob });
-      moved.push([id, newId]);
+      state.resources.delete(record.id);
+      if (existing.face) document.fonts.delete(existing.face);
+      try {
+        await addResource({ ...existing, id: newId });
+        resourceDb.put(storedRecord({ ...existing, id: newId }));
+        moved.push([record.id, newId]);
+      } catch {
+        resourceDb.delete(record.id);
+      }
     }
-    addImage({ id, name, ...decoded, blob, url: URL.createObjectURL(blob), bundled: false });
-    resourceDb.put({ id, name, blob });
+    try {
+      await addResource(resource);
+      resourceDb.put(storedRecord(resource));
+    } catch {
+      URL.revokeObjectURL(resource.url);
+      failed.push(record);
+    }
   }
   return { moved, failed };
 }
@@ -601,7 +626,7 @@ window.addEventListener('hashchange', async () => {
   history.replaceState(null, '', link);
   applySharedInputs(scene);
   try {
-    toast(describeSharedScene(scene, await addSharedImages(scene.images)));
+    toast(describeSharedScene(scene, await addSharedResources([...scene.images, ...scene.fonts])));
   } finally {
     state.resourcesLoaded = true;
   }
@@ -611,16 +636,20 @@ function describeSharedScene(scene, { moved, failed }) {
   const details = [];
   if (state.fixedSize) details.push(`at ${state.fixedSize.width}×${state.fixedSize.height}`);
   if (!state.playing) details.push(`paused at ${state.pausedAt.toFixed(2)} s`);
-  const ids = scene.images.map((image) => image.id).filter((id) => !failed.includes(id));
-  if (ids.length) details.push(`with ${listIds('image', ids)}`);
+  const added = [...scene.images, ...scene.fonts].filter((resource) => !failed.includes(resource));
+  if (added.length) details.push(`with ${listResources(added)}`);
   let message = `Opened a shared scene${details.length ? ` ${details.join(', ')}` : ''}.`;
-  for (const [from, to] of moved) message += ` Your image ${from} moved to ID ${to}.`;
-  if (failed.length) message += ` ${listIds('Image', failed)} could not be read.`;
+  for (const [from, to] of moved) message += ` Your ${state.resources.get(to).kind} ${from} moved to ID ${to}.`;
+  if (failed.length) message += ` ${listResources(failed, true)} could not be read.`;
   return message;
 }
 
 // Resources
 
+/**
+ * Stores the uploaded resources, so that they are still there when the page is opened again. The
+ * object store is named after images, which were the only resources at first.
+ */
 const resourceDb = {
   db: null,
   async open() {
@@ -651,10 +680,43 @@ const resourceDb = {
   },
 };
 
-function addImage(image) {
-  state.resources.set(image.id, image);
-  state.nextResourceId = Math.max(state.nextResourceId, image.id + 1);
-  renderer.setImage(image);
+const storedRecord = ({ kind, id, name, blob }) => ({ kind, id, name, blob });
+
+const FONT_FILE = /\.(ttf|otf|ttc|otc|woff2?)$/i;
+const isFontFile = (file) => file.type.startsWith('font/') || FONT_FILE.test(file.name ?? '');
+const isImageFile = (file) => file.type.startsWith('image/');
+
+/**
+ * Reads a stored, uploaded or shared resource (`{ kind, id, name, blob }`, where `kind` is missing
+ * from images stored before fonts could be uploaded) so that it can be added.
+ */
+async function readResource({ kind = 'image', id, name, blob }) {
+  const resource = { kind, id, name, blob, bundled: false };
+  if (kind === 'font') {
+    resource.bytes = new Uint8Array(await blob.arrayBuffer());
+  } else {
+    Object.assign(resource, await decodeImage(blob));
+  }
+  resource.url = URL.createObjectURL(blob);
+  return resource;
+}
+
+let fontFaces = 0;
+
+/** Adds or replaces a resource. Fonts are checked by the renderer, which rejects bad files. */
+async function addResource(resource) {
+  if (resource.kind === 'font') {
+    resource.family = await renderer.setFont({ id: resource.id, bytes: resource.bytes });
+    // A unique family per font lets the Resources panel preview it with CSS.
+    resource.cssFamily = `vello-playground-font-${++fontFaces}`;
+    resource.face = new FontFace(resource.cssFamily, `url(${resource.url})`);
+    document.fonts.add(resource.face);
+    resource.face.load().catch(() => {});
+  } else {
+    renderer.setImage(resource);
+  }
+  state.resources.set(resource.id, resource);
+  state.nextResourceId = Math.max(state.nextResourceId, resource.id + 1);
   renderResources();
   state.needsFrame = true;
 }
@@ -662,54 +724,89 @@ function addImage(image) {
 async function uploadResources(files) {
   const added = [];
   for (const file of files) {
-    if (!file.type.startsWith('image/')) continue;
+    const kind = isFontFile(file) ? 'font' : isImageFile(file) ? 'image' : null;
+    if (!kind) {
+      toast(`${file.name} is not an image or a font, so it was not added.`);
+      continue;
+    }
+    const id = state.nextResourceId++;
+    const name = file.name || `pasted-image-${id}.png`;
     try {
-      const decoded = await decodeImage(file);
-      const id = state.nextResourceId++;
-      const name = file.name || `pasted-image-${id}.png`;
-      addImage({ id, name, ...decoded, blob: file, url: URL.createObjectURL(file), bundled: false });
-      resourceDb.put({ id, name, blob: file });
-      added.push(decoded.scaled ? `${id} (scaled to ${decoded.width}×${decoded.height})` : String(id));
+      const resource = await readResource({ kind, id, name, blob: file });
+      await addResource(resource);
+      resourceDb.put(storedRecord(resource));
+      added.push(resource);
     } catch (error) {
       toast(`${file.name || 'The image'} could not be read: ${error.message ?? error}`);
     }
   }
   if (added.length) {
     selectTab('resources');
-    toast(`Added image${added.length > 1 ? 's' : ''} with ID ${added.join(', ')}. Use it with Image::new(${added[0].split(' ')[0]}).`);
+    toast(describeUpload(added));
   }
 }
 
+function describeUpload(added) {
+  const scaled = added.filter((r) => r.scaled).map((r) => ` Image ${r.id} was scaled to ${r.width}×${r.height}.`);
+  const first = added[0];
+  const use = first.kind === 'font' ? `ctx.set_font(Font::new(${first.id}))` : `Image::new(${first.id})`;
+  const font = added.length === 1 && first.kind === 'font' ? ` (${first.family})` : '';
+  return `Added ${listResources(added)}${font}. Use ${added.length > 1 ? 'them by ID, as in' : 'it with'} ${use}.${scaled.join('')}`;
+}
+
 function removeResource(id) {
-  const image = state.resources.get(id);
-  if (!image || image.bundled) return;
+  const resource = state.resources.get(id);
+  if (!resource || resource.bundled) return;
   state.resources.delete(id);
-  URL.revokeObjectURL(image.url);
+  URL.revokeObjectURL(resource.url);
+  if (resource.face) document.fonts.delete(resource.face);
   resourceDb.delete(id);
   renderer.removeResource(id);
   renderResources();
   state.needsFrame = true;
 }
 
-function imageSnippet(image) {
-  return `ctx.draw_image(Image::new(${image.id}), (0.0, 0.0));`;
+function resourceSnippet(resource) {
+  return resource.kind === 'font'
+    ? `ctx.set_font(Font::new(${resource.id}));`
+    : `ctx.draw_image(Image::new(${resource.id}), (0.0, 0.0));`;
+}
+
+function formatBytes(size) {
+  return size < 1024 * 1024 ? `${Math.max(1, Math.round(size / 1024))} KB` : `${(size / 1024 / 1024).toFixed(1)} MB`;
 }
 
 function renderResources() {
   const list = $('resource-list');
   list.replaceChildren();
-  for (const image of [...state.resources.values()].sort((a, b) => a.id - b.id)) {
+  for (const resource of [...state.resources.values()].sort((a, b) => a.id - b.id)) {
+    const font = resource.kind === 'font';
     const card = document.createElement('div');
     card.className = 'resource-card';
-    const thumb = document.createElement('img');
-    thumb.src = image.url;
-    thumb.alt = image.name;
+    let thumb;
+    if (font) {
+      thumb = document.createElement('div');
+      thumb.className = 'font-thumb';
+      thumb.textContent = 'Aa';
+      thumb.style.fontFamily = `"${resource.cssFamily}", var(--mono)`;
+      thumb.title = 'The quick brown fox jumps over the lazy dog';
+    } else {
+      thumb = document.createElement('img');
+      thumb.src = resource.url;
+      thumb.alt = resource.name;
+    }
+    const constructor = font ? 'Font' : 'Image';
     const title = document.createElement('div');
     title.className = 'resource-title';
-    title.innerHTML = `<span class="resource-id" title="Resource ID">ID ${image.id}</span>
+    title.innerHTML = `<span class="resource-id" title="${constructor} ID">ID ${resource.id}</span>
       <span class="resource-name"></span>
-      <span class="resource-size">${image.width}×${image.height}</span>`;
-    title.querySelector('.resource-name').textContent = image.bundled ? `${image.name} (bundled)` : image.name;
+      <span class="resource-size"></span>`;
+    const name = title.querySelector('.resource-name');
+    name.textContent = font ? resource.family : resource.bundled ? `${resource.name} (bundled)` : resource.name;
+    name.title = resource.name;
+    title.querySelector('.resource-size').textContent = font
+      ? `font · ${formatBytes(resource.blob.size)}`
+      : `${resource.width}×${resource.height}`;
     const actions = document.createElement('div');
     actions.className = 'resource-actions';
     const button = (label, onClick, help) => {
@@ -719,10 +816,11 @@ function renderResources() {
       b.onclick = onClick;
       actions.append(b);
     };
-    button('Insert', () => editor.insert(imageSnippet(image)), 'Insert this snippet at the cursor');
-    button('Copy ID', () => copy(`Image::new(${image.id})`), `Copy Image::new(${image.id})`);
-    if (!image.bundled) button('Remove', () => removeResource(image.id), 'Remove this image');
-    card.append(thumb, title, codeBlock(imageSnippet(image)), actions);
+    const handle = `${constructor}::new(${resource.id})`;
+    button('Insert', () => editor.insert(resourceSnippet(resource)), 'Insert this snippet at the cursor');
+    button('Copy ID', () => copy(handle), `Copy ${handle}`);
+    if (!resource.bundled) button('Remove', () => removeResource(resource.id), `Remove this ${resource.kind}`);
+    card.append(thumb, title, codeBlock(resourceSnippet(resource)), actions);
     list.append(card);
   }
   const badge = $('resources-badge');
@@ -734,21 +832,15 @@ async function loadResources() {
   try {
     const response = await fetch(BUNDLED_IMAGE.url);
     const blob = await response.blob();
-    addImage({ ...BUNDLED_IMAGE, ...(await decodeImage(blob)), url: URL.createObjectURL(blob), bundled: true });
+    const image = { kind: 'image', ...BUNDLED_IMAGE, ...(await decodeImage(blob)), blob, url: URL.createObjectURL(blob), bundled: true };
+    await addResource(image);
   } catch (error) {
     console.warn('the bundled image could not be loaded', error);
   }
   await resourceDb.open();
   for (const record of (await resourceDb.all()) ?? []) {
     try {
-      addImage({
-        id: record.id,
-        name: record.name,
-        ...(await decodeImage(record.blob)),
-        blob: record.blob,
-        url: URL.createObjectURL(record.blob),
-        bundled: false,
-      });
+      await addResource(await readResource(record));
     } catch {
       resourceDb.delete(record.id);
     }
@@ -783,7 +875,7 @@ window.addEventListener('drop', (e) => {
   uploadResources([...e.dataTransfer.files]);
 });
 window.addEventListener('paste', (e) => {
-  const files = [...(e.clipboardData?.files ?? [])].filter((f) => f.type.startsWith('image/'));
+  const files = [...(e.clipboardData?.files ?? [])].filter((f) => isImageFile(f) || isFontFile(f));
   if (files.length === 0) return;
   e.preventDefault();
   uploadResources(files);
@@ -930,7 +1022,7 @@ startRenderer();
 requestAnimationFrame(tick);
 loadResources()
   .then(async () => {
-    if (shared) toast(describeSharedScene(shared, await addSharedImages(shared.images)));
+    if (shared) toast(describeSharedScene(shared, await addSharedResources([...shared.images, ...shared.fonts])));
   })
   .finally(() => {
     state.resourcesLoaded = true;
