@@ -78,21 +78,30 @@ impl Harness {
         self.scene.objects_json()
     }
 
-    /// First data texture row that needs uploading, or -1.
-    pub fn dirty_row(&self) -> i32 {
-        self.scene.dirty_row().map_or(-1, |row| row as i32)
+    /// First texel of the data texture that needs uploading, or -1.
+    pub fn dirty_texel(&self) -> i32 {
+        self.scene.dirty().map_or(-1, |(texel, _)| texel as i32)
+    }
+
+    /// First quad that needs uploading, or -1.
+    pub fn dirty_quad(&self) -> i32 {
+        self.scene.dirty().map_or(-1, |(_, quad)| quad as i32)
+    }
+
+    pub fn mark_uploaded(&mut self) {
+        self.scene.mark_uploaded();
     }
 
     pub fn heap_rows(&self) -> u32 {
         self.scene.heap_rows() as u32
     }
 
-    pub fn take_heap_rows(&mut self, first_row: u32) -> Vec<u32> {
-        self.scene.take_heap_rows(first_row as usize)
+    pub fn heap_from(&self, first_texel: u32) -> Vec<u32> {
+        self.scene.heap_from(first_texel as usize).to_vec()
     }
 
-    pub fn quads(&self) -> Vec<i32> {
-        self.scene.quads().to_vec()
+    pub fn quads_from(&self, first_quad: u32) -> Vec<i32> {
+        self.scene.quads_from(first_quad as usize).to_vec()
     }
 
     pub fn levels(&self) -> Vec<u32> {

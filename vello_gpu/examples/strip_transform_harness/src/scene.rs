@@ -61,8 +61,8 @@ pub struct Scene {
     next_id: u32,
     /// The texels of all artifacts, four words each, in object order.
     heap: Vec<u32>,
-    /// First row of the data texture that changed since the last upload.
-    dirty_row: Option<usize>,
+    /// The first texel of the heap and the first quad that changed since the last upload.
+    dirty: Option<(usize, usize)>,
     /// The quads of all artifacts.
     quads: Vec<i32>,
     /// One entry of [`DRAW_STRIDE`] values per artifact, in painter's order:
@@ -166,13 +166,25 @@ impl Scene {
         {
             self.heap.extend(&artifact.data);
         }
-        let row = kept / ROW_WORDS;
-        self.dirty_row = Some(self.dirty_row.map_or(row, |dirty| dirty.min(row)));
-
-        self.quads.clear();
-        for artifact in self.objects.iter().flat_map(|object| &object.artifacts) {
+        let kept_quads: usize = self.objects[..first_object]
+            .iter()
+            .flat_map(|object| &object.artifacts)
+            .map(|artifact| artifact.quads.len())
+            .sum();
+        self.quads.truncate(kept_quads);
+        for artifact in self.objects[first_object..]
+            .iter()
+            .flat_map(|object| &object.artifacts)
+        {
             self.quads.extend(&artifact.quads);
         }
+        let (texel, quad) = (kept / 4, kept_quads / 4);
+        self.dirty = Some(
+            self.dirty
+                .map_or((texel, quad), |(dirty_texel, dirty_quad)| {
+                    (dirty_texel.min(texel), dirty_quad.min(quad))
+                }),
+        );
         self.rebuild_draws();
     }
 
@@ -227,9 +239,15 @@ impl Scene {
         debug_assert_eq!(base as usize * 4, self.heap.len(), "draws cover the heap");
     }
 
-    /// The first data texture row that changed since the last call to [`Self::take_heap_rows`].
-    pub fn dirty_row(&self) -> Option<usize> {
-        self.dirty_row
+    /// The first texel of the heap and the first quad that changed since the last call to
+    /// [`Self::mark_uploaded`]. Everything before them is as it was uploaded.
+    pub fn dirty(&self) -> Option<(usize, usize)> {
+        self.dirty
+    }
+
+    /// Declare everything uploaded.
+    pub fn mark_uploaded(&mut self) {
+        self.dirty = None;
     }
 
     /// The number of data texture rows in use.
@@ -237,19 +255,14 @@ impl Scene {
         self.heap.len().div_ceil(ROW_WORDS)
     }
 
-    /// The words of the data texture from `first_row` to the last row in use, and mark the heap
-    /// as uploaded.
-    pub fn take_heap_rows(&mut self, first_row: usize) -> Vec<u32> {
-        self.dirty_row = None;
-        let start = (first_row * ROW_WORDS).min(self.heap.len());
-        let mut words = self.heap[start..].to_vec();
-        words.resize(words.len().next_multiple_of(ROW_WORDS), 0);
-        words
+    /// The words of the texels of all artifacts, from `first_texel` on.
+    pub fn heap_from(&self, first_texel: usize) -> &[u32] {
+        &self.heap[(first_texel * 4).min(self.heap.len())..]
     }
 
-    /// The quads of all artifacts. See [`Artifact::quads`].
-    pub fn quads(&self) -> &[i32] {
-        &self.quads
+    /// The quads of all artifacts, from `first_quad` on. See [`Artifact::quads`].
+    pub fn quads_from(&self, first_quad: usize) -> &[i32] {
+        &self.quads[(first_quad * 4).min(self.quads.len())..]
     }
 
     /// The levels of all artifacts. See [`LEVEL_STRIDE`].

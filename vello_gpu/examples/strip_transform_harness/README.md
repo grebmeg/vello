@@ -116,6 +116,7 @@ pixels the coverage was baked for; they are here to show what resampling coverag
   both sizes. Most of it is the index, which has not been tuned.
 - A fragment loops over the curves of its tile. GPU time is not measured.
 - Only translation and uniform scale are implemented.
+- Removing an object compacts the data, which uploads the objects after it again.
 
 ## Tests
 

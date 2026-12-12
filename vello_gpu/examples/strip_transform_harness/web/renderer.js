@@ -91,42 +91,96 @@ class DataTexture {
         this.gl = gl;
         this.width = width;
         this.capacity = 0;
-        this.texture = gl.createTexture();
-        gl.bindTexture(gl.TEXTURE_2D, this.texture);
+        this.texture = this.createTexture();
+    }
+
+    createTexture() {
+        const gl = this.gl;
+        const texture = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, texture);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        return texture;
     }
 
     /**
-     * Makes room for `rows` rows. Returns whether the texture was reallocated, which discards its
-     * contents.
+     * Makes room for `rows` rows. With `keep`, the contents are copied on the GPU when the
+     * texture has to grow; otherwise they are discarded.
      */
-    reserve(rows) {
+    reserve(rows, keep = false) {
         if (rows <= this.capacity) {
-            return false;
+            return;
         }
         const gl = this.gl;
         const limit = gl.getParameter(gl.MAX_TEXTURE_SIZE);
         if (rows > limit) {
             throw new Error(`The data needs ${rows} texture rows, but this device supports only ${limit}.`);
         }
-        this.capacity = Math.min(Math.max(64, 2 ** Math.ceil(Math.log2(rows))), limit);
-        gl.bindTexture(gl.TEXTURE_2D, this.texture);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32UI, this.width, this.capacity, 0, gl.RGBA_INTEGER, gl.UNSIGNED_INT, null);
-        return true;
+        const capacity = Math.min(Math.max(64, 2 ** Math.ceil(Math.log2(rows))), limit);
+        const texture = this.createTexture();
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32UI, this.width, capacity, 0, gl.RGBA_INTEGER, gl.UNSIGNED_INT, null);
+        if (keep && this.capacity > 0) {
+            const framebuffer = gl.createFramebuffer();
+            gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.texture, 0);
+            gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, this.width, this.capacity);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+            gl.deleteFramebuffer(framebuffer);
+        }
+        gl.deleteTexture(this.texture);
+        this.texture = texture;
+        this.capacity = capacity;
     }
 
-    /** Uploads whole rows of words, starting at `firstRow`. */
-    upload(firstRow, words) {
+    /** Uploads the words of consecutive texels, starting at texel `first`. */
+    upload(first, words) {
         const gl = this.gl;
-        const rows = words.length / (this.width * 4);
-        if (rows === 0) {
+        const total = words.length / 4;
+        gl.bindTexture(gl.TEXTURE_2D, this.texture);
+        for (let done = 0; done < total; ) {
+            const x = (first + done) % this.width;
+            const y = Math.floor((first + done) / this.width);
+            const remaining = total - done;
+            // As many whole rows as there are, or else the part of one row.
+            const whole = x === 0 && remaining >= this.width;
+            const columns = whole ? this.width : Math.min(this.width - x, remaining);
+            const rows = whole ? Math.floor(remaining / this.width) : 1;
+            const part = words.subarray(done * 4, (done + columns * rows) * 4);
+            gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, columns, rows, gl.RGBA_INTEGER, gl.UNSIGNED_INT, part);
+            done += columns * rows;
+        }
+    }
+}
+
+/** A vertex buffer that grows without losing its contents. */
+class GrowableBuffer {
+    constructor(gl) {
+        this.gl = gl;
+        this.capacity = 0;
+        this.buffer = gl.createBuffer();
+    }
+
+    /** Makes room for `bytes` bytes. The contents are copied on the GPU when the buffer has to grow. */
+    reserve(bytes) {
+        if (bytes <= this.capacity) {
             return;
         }
-        gl.bindTexture(gl.TEXTURE_2D, this.texture);
-        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, firstRow, this.width, rows, gl.RGBA_INTEGER, gl.UNSIGNED_INT, words);
+        const gl = this.gl;
+        const capacity = Math.max(4096, 2 ** Math.ceil(Math.log2(bytes)));
+        const buffer = gl.createBuffer();
+        gl.bindBuffer(gl.COPY_WRITE_BUFFER, buffer);
+        gl.bufferData(gl.COPY_WRITE_BUFFER, capacity, gl.STATIC_DRAW);
+        if (this.capacity > 0) {
+            gl.bindBuffer(gl.COPY_READ_BUFFER, this.buffer);
+            gl.copyBufferSubData(gl.COPY_READ_BUFFER, gl.COPY_WRITE_BUFFER, 0, 0, this.capacity);
+            gl.bindBuffer(gl.COPY_READ_BUFFER, null);
+        }
+        gl.bindBuffer(gl.COPY_WRITE_BUFFER, null);
+        gl.deleteBuffer(this.buffer);
+        this.buffer = buffer;
+        this.capacity = capacity;
     }
 }
 
@@ -206,10 +260,9 @@ export class Renderer {
         this.cached = new Frame(gl);
         this.reference = new Frame(gl);
 
-        this.quadBuffer = gl.createBuffer();
+        this.quads = new GrowableBuffer(gl);
         this.quadArray = gl.createVertexArray();
         gl.bindVertexArray(this.quadArray);
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuffer);
         gl.enableVertexAttribArray(0);
         gl.vertexAttribDivisor(0, 1);
 
@@ -246,21 +299,22 @@ export class Renderer {
 
     /**
      * Uploads what changed in the scene's artifacts. Returns the number of bytes uploaded, which
-     * is zero unless objects were added or removed.
+     * is zero unless objects were added or removed. An added object uploads its own data only.
      */
     syncScene(harness) {
         const gl = this.gl;
         let bytes = 0;
-        let firstRow = harness.dirty_row();
-        if (firstRow >= 0) {
-            if (this.heap.reserve(harness.heap_rows())) {
-                firstRow = 0;
-            }
-            const words = harness.take_heap_rows(firstRow);
-            this.heap.upload(firstRow, words);
-            const quads = harness.quads();
-            gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuffer);
-            gl.bufferData(gl.ARRAY_BUFFER, quads, gl.STATIC_DRAW);
+        const firstTexel = harness.dirty_texel();
+        if (firstTexel >= 0) {
+            const firstQuad = harness.dirty_quad();
+            const words = harness.heap_from(firstTexel);
+            const quads = harness.quads_from(firstQuad);
+            harness.mark_uploaded();
+            this.heap.reserve(harness.heap_rows(), true);
+            this.heap.upload(firstTexel, words);
+            this.quads.reserve(firstQuad * QUAD_BYTES + quads.byteLength);
+            gl.bindBuffer(gl.ARRAY_BUFFER, this.quads.buffer);
+            gl.bufferSubData(gl.ARRAY_BUFFER, firstQuad * QUAD_BYTES, quads);
             bytes = words.byteLength + quads.byteLength;
         }
         this.draws = harness.draws();
@@ -294,7 +348,7 @@ export class Renderer {
         gl.uniform2f(uniforms.u_viewport, this.width, this.height);
         gl.uniform1i(uniforms.u_show_quads, showQuads ? 1 : 0);
         gl.bindVertexArray(this.quadArray);
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuffer);
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.quads.buffer);
 
         const draws = this.draws;
         for (let i = 0; i < draws.length; i += this.drawStride) {
