@@ -2,17 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 import init, { Harness } from './pkg/strip_transform_harness.js';
-import { Renderer, STRATEGIES } from './renderer.js';
+import { Renderer, STRATEGIES, levelFor } from './renderer.js';
 
-const MIN_VIEW_SCALE = 1 / 32;
-const MAX_VIEW_SCALE = 32;
-const MIN_BAKE_SCALE = 1 / 16;
-// Baking at the largest view scale keeps `zoom of bake` at or below 1 for every bake policy.
-const MAX_BAKE_SCALE = MAX_VIEW_SCALE;
-// Below this many screen pixels per reference pixel, a pixel's footprint reaches past the one
-// tile margin of the band quads.
-const MIN_ZOOM = 1 / 8;
-const IDLE_BAKE_DELAY = 250;
+const MIN_VIEW_SCALE = 1 / 64;
+const MAX_VIEW_SCALE = 64;
 const BLINK_INTERVAL = 600;
 const LOUPE_PIXELS = 15;
 const LOUPE_CELL = 10;
@@ -20,7 +13,7 @@ const LOUPE_GAP = 3;
 
 // Views of the self-test as `[dx, dy, zoom, moveX, moveY]`: zoom about the canvas center, pan by
 // (`dx`, `dy`) device pixels, and move every object by a different multiple of (`moveX`, `moveY`)
-// world units. Artifacts are baked at scale 1.
+// device pixels. The zoom is relative to the scale at which the objects were baked.
 const SWEEP_GROUPS = [
     {
         name: 'Integer pan',
@@ -55,53 +48,69 @@ const SWEEP_GROUPS = [
         ],
     },
     {
-        name: 'Zoom out',
-        zoom: true,
+        name: 'Zoom out, down to 1/4',
         views: [
             [0, 0, 0.8],
             [0.3, 0.6, 0.5],
             [-5.2, 3.9, 0.3],
-            [1.7, -2.1, 0.15],
         ],
     },
     {
-        name: 'Zoom in',
-        zoom: true,
+        name: 'Zoom out, down to 1/50',
+        views: [
+            [1.7, -2.1, 0.15],
+            [0.4, 0.9, 0.06],
+            [-0.3, 0.2, 0.02],
+        ],
+    },
+    {
+        name: 'Zoom in, up to 4×',
         views: [
             [0, 0, 1.25],
             [0.4, 0.2, 2],
             [-7.7, 3.3, 3.7],
+        ],
+    },
+    {
+        name: 'Zoom in, up to 40×',
+        views: [
             [2.6, -8.1, 8],
+            [-3.4, 1.2, 19],
+            [0.8, 0.3, 40],
         ],
     },
 ];
-// `rebake` bakes the artifacts again for every view, at the next power of two above its zoom.
-// `regenerated` also measures the reference renderer with the path as its source.
+// What the self-test measures against a reference: a coverage strategy of the cached renderer,
+// or `REGENERATED`, the reference renderer with the path as its source.
 const REGENERATED = 'regenerated strips';
+const CURVES = { name: 'curves, ¼ px', strategy: 'curves', tolerance: 0.25 };
+const FINE_CURVES = { name: 'curves, 1⁄64 px', strategy: 'curves', tolerance: 1 / 64 };
+const NEAREST = { name: 'alphas, nearest', strategy: 'nearest', tolerance: 0.25 };
+const BILINEAR = { name: 'alphas, bilinear', strategy: 'bilinear', tolerance: 0.25 };
 const SWEEP_PASSES = [
     {
-        key: 'lines',
-        title: 'Against the baked lines, rasterized at the view transform (resampling error only)',
-        reference: 'lines',
-        rebake: false,
-        groups: SWEEP_GROUPS,
+        key: 'curves',
+        title:
+            'Against the same curves, flattened the same way and rasterized by Vello at the view transform. ' +
+            'What remains is the error of computing coverage in the shader.',
+        reference: 'curves',
+        columns: [CURVES, FINE_CURVES],
     },
     {
         key: 'path',
-        title: 'Against the path, flattened and rasterized at the view transform',
+        title:
+            'Against the path, flattened and rasterized by Vello at the view transform, as Vello GPU does today. ' +
+            'The alphas were made this way, at the scale and position of the first rows.',
         reference: 'path',
-        rebake: false,
-        groups: SWEEP_GROUPS,
+        columns: [CURVES, NEAREST, BILINEAR],
     },
     {
         key: 'fine',
         title:
-            'Against the path with 8× finer flattening, with artifacts baked at the next power-of-two scale above ' +
-            'the view scale. The last column is what Vello GPU draws today: strips regenerated for every view.',
+            'Against the path with 8× finer flattening, which is closer to the true shape than either renderer. ' +
+            'The last column is what Vello GPU draws today: strips regenerated for every view.',
         reference: 'fine',
-        rebake: true,
-        regenerated: true,
-        groups: SWEEP_GROUPS.filter((group) => group.zoom),
+        columns: [CURVES, FINE_CURVES, NEAREST, BILINEAR, { name: REGENERATED }],
     },
 ];
 const SWEEP_SCENE = ['star', 'pentagram', 'circle', 'rect_frac', 'tiger', 'text_small', 'hairlines', 'stroke_curve', 'ring'];
@@ -114,13 +123,16 @@ const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
 const state = {
     // Maps world coordinates to device pixels as `p * scale + (x, y)`.
     view: { x: 0, y: 0, scale: dpr() },
-    strategy: 'analytic',
-    reference: 'path',
+    strategy: 'curves',
+    // How closely the curves strategy flattens curves, in device pixels.
+    tolerance: 0.25,
+    reference: 'curves',
     display: 'cached',
     gain: 8,
     // Position of the split divider as a fraction of the canvas width.
     split: 0.5,
-    bakePolicy: 'manual',
+    // Reference pixels per world unit of the artifacts. The baked coverage that the alpha
+    // strategies sample is exact at this view scale.
     bakeScale: dpr(),
     showQuads: false,
     metrics: true,
@@ -133,7 +145,6 @@ let renderer;
 let palette = [];
 let objects = [];
 let renderRequested = false;
-let idleBakeTimer = 0;
 let blinkTimer = 0;
 let blinkReference = false;
 let animation = null;
@@ -185,10 +196,13 @@ function refreshObjects() {
         name.textContent = object.name;
         const details = document.createElement('small');
         details.textContent =
-            `${object.strips} strips · ${object.bandQuads}+${object.fillQuads} quads · ${formatBytes(object.dataBytes)}`;
+            `${plural(object.curves, 'curve')} · ${plural(object.levels, 'level')} · ` +
+            `${formatBytes(object.curveBytes + object.stripBytes)}`;
         details.title =
-            `${object.paths} paths, ${object.lines} lines, ${object.tiles} tiles, ${object.segments} tile segments, ` +
-            `${formatBytes(object.alphaBytes)} of coverage, baked at ${formatScale(object.bakeScale)}×`;
+            `${plural(object.paths, 'path')}. ${formatBytes(object.curveBytes)} for ${object.curves} curves and their ` +
+            `index (${object.tiles} tiles, ${object.listEntries} list entries, ${object.levels} levels). ` +
+            `${formatBytes(object.stripBytes)} for ${object.strips} strips with ${formatBytes(object.alphaBytes)} ` +
+            `of coverage, from ${object.lines} lines at ${formatScale(object.bakeScale)}×. ${object.quads} quads.`;
         const remove = document.createElement('button');
         remove.type = 'button';
         remove.className = 'small';
@@ -202,13 +216,13 @@ function refreshObjects() {
         item.addEventListener('click', () => select(object.id));
         list.append(item);
     }
-    const bytes = objects.reduce((sum, object) => sum + object.dataBytes, 0);
-    const coverage = objects.reduce((sum, object) => sum + object.alphaBytes, 0);
+    const curveBytes = objects.reduce((sum, object) => sum + object.curveBytes, 0);
+    const stripBytes = objects.reduce((sum, object) => sum + object.stripBytes, 0);
     $('totals').textContent = objects.length
-        ? `${formatBytes(bytes)} on the GPU, of which ${formatBytes(coverage)} is coverage that strips have today.`
+        ? `On the GPU: ${formatBytes(curveBytes)} of curves and their index, and ${formatBytes(stripBytes)} of ` +
+          'strips and coverage, which only the alpha strategies read.'
         : '';
     $('empty').hidden = objects.length > 0;
-    $('bake-scale').textContent = formatScale(state.bakeScale);
 }
 
 /** Adds a palette shape centered on a device pixel position. Returns its id. */
@@ -242,42 +256,13 @@ function select(id) {
     requestRender();
 }
 
-function rebake(scale) {
-    scale = clamp(scale, MIN_BAKE_SCALE, MAX_BAKE_SCALE);
-    if (scale === state.bakeScale) {
-        return;
-    }
-    harness.rebake(scale);
-    state.bakeScale = scale;
-    refreshObjects();
-    requestRender();
-}
-
-/** The smallest power of two that keeps artifacts at or above the resolution of `viewScale`. */
-function levelScale(viewScale) {
-    return 2 ** Math.ceil(Math.log2(viewScale) - 1e-9);
-}
-
-function applyBakePolicy() {
-    clearTimeout(idleBakeTimer);
-    if (state.bakePolicy === 'levels') {
-        rebake(levelScale(state.view.scale));
-    } else if (state.bakePolicy === 'idle' && state.view.scale !== state.bakeScale) {
-        idleBakeTimer = setTimeout(() => rebake(state.view.scale), IDLE_BAKE_DELAY);
-    }
-}
-
 // View
 
 function setView(x, y, scale) {
     const view = state.view;
-    const scaleChanged = scale !== view.scale;
     view.x = x;
     view.y = y;
     view.scale = clamp(scale, MIN_VIEW_SCALE, MAX_VIEW_SCALE);
-    if (scaleChanged) {
-        applyBakePolicy();
-    }
     requestRender();
 }
 
@@ -317,7 +302,7 @@ function fitView() {
     );
 }
 
-/** Shows the artifacts at their baked resolution, aligned to the pixel grid. */
+/** Shows the artifacts at the scale they were baked at, aligned to the pixel grid. */
 function resetView() {
     const view = state.view;
     const centerX = renderer.width / 2;
@@ -345,8 +330,8 @@ function shownDisplay() {
 function renderFrame() {
     resize();
     const uploaded = renderer.syncScene(harness);
-    renderer.renderCached(state.view, state.strategy, state.showQuads);
-    const reference = renderer.renderReference(harness, state.view, state.reference);
+    renderer.renderCached(state.view, state.strategy, state.tolerance, state.showQuads);
+    const reference = renderer.renderReference(harness, state.view, state.reference, state.tolerance);
     let metrics = null;
     lastFrames = null;
     // The tint of the quads overlay is not part of the picture.
@@ -381,12 +366,8 @@ function updateStatus(frame) {
         error.textContent = state.metrics ? 'metrics paused by the quads overlay' : 'metrics off';
         $('status-pixels').textContent = '';
     }
-    const zoomStatus = $('status-zoom');
-    zoomStatus.innerHTML = `zoom <b>${formatScale(zoom)}×</b> of bake`;
-    zoomStatus.classList.toggle('warning', zoom < MIN_ZOOM);
-    if (zoom < MIN_ZOOM) {
-        zoomStatus.innerHTML += ' (below ⅛×: bake again)';
-    }
+    const level = state.strategy === 'curves' ? ` · level <b>${levelFor(zoom, Infinity)}</b>` : '';
+    $('status-zoom').innerHTML = `zoom <b>${formatScale(zoom)}×</b>${level}`;
     totals.cachedBytes += uploaded;
     totals.cachedUploads += uploaded > 0 ? 1 : 0;
     totals.referenceBytes += reference.bytes;
@@ -558,30 +539,28 @@ const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve))
 
 /** How strips regenerated for the current view differ from the current reference. */
 function regeneratedMetrics() {
-    renderer.renderReference(harness, state.view, 'path');
+    renderer.renderReference(harness, state.view, 'path', state.tolerance);
     const regenerated = renderer.readReference().slice();
-    renderer.renderReference(harness, state.view, state.reference);
+    renderer.renderReference(harness, state.view, state.reference, state.tolerance);
     const [max, mean, above1, above8, psnr] = Harness.compare(regenerated, renderer.readReference());
     return { max, mean, above1, above8, psnr };
 }
 
 /** Applies a view of the self-test and returns what `measure` returns for it. */
-function sweepFrame([dx, dy, zoom, moveX = 0, moveY = 0], base, bakeForView, measure) {
-    const bakeScale = bakeForView ? levelScale(zoom) : 1;
-    if (bakeScale !== state.bakeScale) {
-        harness.rebake(bakeScale);
-        state.bakeScale = bakeScale;
-    }
+function sweepFrame([dx, dy, zoom, moveX = 0, moveY = 0], base, measure) {
+    const scale = zoom * state.bakeScale;
     const moveObjects = (direction) => {
         if (moveX !== 0 || moveY !== 0) {
             objects.forEach(({ id }, index) => {
-                harness.translate_object(id, direction * moveX * (1 + (index % 3)), direction * moveY * (1 + (index % 2)));
+                const x = (direction * moveX * (1 + (index % 3))) / scale;
+                const y = (direction * moveY * (1 + (index % 2))) / scale;
+                harness.translate_object(id, x, y);
             });
         }
     };
     const centerX = renderer.width / 2;
     const centerY = renderer.height / 2;
-    state.view.scale = zoom;
+    state.view.scale = scale;
     state.view.x = centerX - (centerX - base.x) * zoom + dx;
     state.view.y = centerY - (centerY - base.y) * zoom + dy;
     moveObjects(1);
@@ -601,8 +580,6 @@ async function runSweep(onProgress = () => {}) {
     sweeping = true;
     const results = { width: 0, height: 0, objects: 0, passes: {} };
     try {
-        clearTimeout(idleBakeTimer);
-        state.bakePolicy = 'manual';
         state.metrics = true;
         state.showQuads = false;
         resize();
@@ -612,47 +589,47 @@ async function runSweep(onProgress = () => {}) {
             SWEEP_SCENE.forEach((shape, index) => {
                 const x = ((index % columns) + 0.5) * (renderer.width / columns);
                 const y = (Math.floor(index / columns) + 0.5) * (renderer.height / rows);
-                harness.add_object(shape, (x - state.view.x) / state.view.scale, (y - state.view.y) / state.view.scale, 1);
+                const { view } = state;
+                harness.add_object(shape, (x - view.x) / view.scale, (y - view.y) / view.scale, state.bakeScale);
             });
         }
-        harness.rebake(1);
-        state.bakeScale = 1;
         refreshObjects();
 
         const bounds = sceneBounds();
-        // Whole pixels, so that the integer pans stay aligned to the baked grid.
+        // The view at the bake scale that centers the scene, on whole pixels so that the integer
+        // pans stay aligned to the baked coverage.
         const base = {
-            x: Math.round(renderer.width / 2 - (bounds[0] + bounds[2]) / 2),
-            y: Math.round(renderer.height / 2 - (bounds[1] + bounds[3]) / 2),
+            x: Math.round(renderer.width / 2 - ((bounds[0] + bounds[2]) / 2) * state.bakeScale),
+            y: Math.round(renderer.height / 2 - ((bounds[1] + bounds[3]) / 2) * state.bakeScale),
         };
         results.width = renderer.width;
         results.height = renderer.height;
         results.objects = objects.length;
 
-        const columns = (pass) => [...STRATEGIES, ...(pass.regenerated ? [REGENERATED] : [])];
-        const total = SWEEP_PASSES.reduce((sum, pass) => sum + pass.groups.length * columns(pass).length, 0);
+        const total = SWEEP_PASSES.reduce((sum, pass) => sum + SWEEP_GROUPS.length * pass.columns.length, 0);
         let done = 0;
         for (const pass of SWEEP_PASSES) {
             state.reference = pass.reference;
             const groups = {};
-            for (const group of pass.groups) {
+            for (const group of SWEEP_GROUPS) {
                 const cells = {};
-                for (const column of columns(pass)) {
+                for (const column of pass.columns) {
                     let measure = regeneratedMetrics;
-                    if (column !== REGENERATED) {
-                        state.strategy = column;
+                    if (column.name !== REGENERATED) {
+                        state.strategy = column.strategy;
+                        state.tolerance = column.tolerance;
                         measure = () => renderFrame().metrics;
                     }
                     let max = 0;
                     let mean = 0;
                     let above8 = 0;
                     for (const view of group.views) {
-                        const metrics = sweepFrame(view, base, pass.rebake, measure);
+                        const metrics = sweepFrame(view, base, measure);
                         max = Math.max(max, metrics.max);
                         mean += metrics.mean / group.views.length;
                         above8 = Math.max(above8, metrics.above8);
                     }
-                    cells[column] = { max, mean, above8 };
+                    cells[column.name] = { max, mean, above8 };
                     done += 1;
                     onProgress(done / total);
                     await nextFrame();
@@ -664,7 +641,6 @@ async function runSweep(onProgress = () => {}) {
     } finally {
         sweeping = false;
         Object.assign(state, saved, { view: saved.view });
-        harness.rebake(saved.bakeScale);
         refreshObjects();
         requestRender();
     }
@@ -703,7 +679,7 @@ async function showSweep() {
             progress.textContent = `Rendering… ${Math.round(fraction * 100)}%`;
         });
         progress.textContent =
-            `${results.objects} objects baked once at 1×, ${results.width}×${results.height} px. ` +
+            `${results.objects} objects, uploaded once, ${results.width}×${results.height} px. ` +
             'Errors are channel differences out of 255: the largest over all views of a row, and the mean.';
         container.append(...Object.values(results.passes).flatMap(({ title, groups }) => sweepTable(title, groups)));
     } catch (error) {
@@ -867,13 +843,13 @@ function bindControls() {
         state.strategy = input.value;
         requestRender();
     });
+    onChange('tolerance', (input) => {
+        state.tolerance = Number(input.value);
+        requestRender();
+    });
     onChange('reference', (input) => {
         state.reference = input.value;
         requestRender();
-    });
-    onChange('bake-policy', (input) => {
-        state.bakePolicy = input.value;
-        applyBakePolicy();
     });
     onChange('gain', (input) => {
         state.gain = Number(input.value);
@@ -903,7 +879,6 @@ function bindControls() {
     for (const button of $('display').querySelectorAll('button')) {
         button.addEventListener('click', () => setDisplay(button.dataset.display));
     }
-    $('rebake').addEventListener('click', () => rebake(state.view.scale));
     $('view-reset').addEventListener('click', resetView);
     $('view-fit').addEventListener('click', fitView);
     $('clear').addEventListener('click', clearObjects);
@@ -970,21 +945,19 @@ function automation() {
         remove: removeObject,
         clear: clearObjects,
         setView,
-        rebake,
         /**
-         * Sets any of `strategy`, `reference`, `bakePolicy`, `display`, `gain`, `showQuads` and
+         * Sets any of `strategy`, `tolerance`, `reference`, `display`, `gain`, `showQuads` and
          * `metrics`.
          */
         set(options) {
             const { display, ...rest } = options;
             Object.assign(state, rest);
             $('strategy').value = state.strategy;
+            $('tolerance').value = String(state.tolerance);
             $('reference').value = state.reference;
-            $('bake-policy').value = state.bakePolicy;
             $('gain').value = String(state.gain);
             $('show-quads').checked = state.showQuads;
             $('metrics').checked = state.metrics;
-            applyBakePolicy();
             if (display) {
                 setDisplay(display);
             }
@@ -1005,7 +978,7 @@ function automation() {
 async function main() {
     await init();
     harness = new Harness();
-    renderer = await Renderer.create(canvas, Harness.data_width(), Harness.draw_stride());
+    renderer = await Renderer.create(canvas, Harness.data_width(), Harness.draw_stride(), Harness.level_stride());
     palette = JSON.parse(Harness.palette_json());
     buildPalette();
     bindControls();

@@ -6,11 +6,12 @@
 use vello_common::fearless_simd::Level;
 use vello_common::flatten::{self, FlattenCtx, Line};
 use vello_common::geometry::RectU16;
-use vello_common::kurbo::{Affine, Rect, Shape, StrokeCtx};
+use vello_common::kurbo::{Affine, BezPath, Rect, Shape, StrokeCtx};
 use vello_common::peniko::Fill;
 use vello_common::strip::{self, Strip};
 use vello_common::tile::Tiles;
 
+use crate::curves::STROKE_TOLERANCE;
 use crate::shapes::{PathItem, Style};
 
 /// Reusable state for turning paths into lines, tiles and strips.
@@ -88,6 +89,22 @@ impl Rasterizer {
                 &mut self.stroke_ctx,
                 cull_bbox,
             ),
+        }
+    }
+
+    /// The path whose fill shows `item`, mapped by `transform` from object-local coordinates.
+    ///
+    /// Strokes are expanded with a tolerance of [`STROKE_TOLERANCE`] in the mapped coordinates.
+    pub fn outline(&mut self, item: &PathItem, transform: Affine) -> BezPath {
+        let transform = transform * item.transform;
+        match &item.style {
+            Style::Fill(_) => transform * &item.path,
+            Style::Stroke(stroke) => {
+                let scale = transform.determinant().abs().sqrt().max(f64::MIN_POSITIVE);
+                let tolerance = STROKE_TOLERANCE / scale;
+                flatten::expand_stroke(&item.path, stroke, tolerance, &mut self.stroke_ctx);
+                transform * self.stroke_ctx.output()
+            }
         }
     }
 

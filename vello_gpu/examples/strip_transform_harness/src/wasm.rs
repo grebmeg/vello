@@ -10,7 +10,7 @@
 
 use wasm_bindgen::prelude::*;
 
-use crate::scene::{self, DATA_WIDTH, DRAW_STRIDE, ReferenceSource, Scene};
+use crate::scene::{self, DATA_WIDTH, DRAW_STRIDE, LEVEL_STRIDE, ReferenceSource, Scene};
 
 #[wasm_bindgen(start)]
 fn start() {
@@ -46,6 +46,11 @@ impl Harness {
         DRAW_STRIDE as u32
     }
 
+    /// Number of values per level in `levels()`.
+    pub fn level_stride() -> u32 {
+        LEVEL_STRIDE as u32
+    }
+
     pub fn palette_json() -> String {
         scene::palette_json()
     }
@@ -69,10 +74,6 @@ impl Harness {
         self.scene.translate_object(id, dx, dy);
     }
 
-    pub fn rebake(&mut self, bake_scale: f64) {
-        self.scene.rebake(bake_scale);
-    }
-
     pub fn objects_json(&self) -> String {
         self.scene.objects_json()
     }
@@ -90,15 +91,24 @@ impl Harness {
         self.scene.take_heap_rows(first_row as usize)
     }
 
-    pub fn quads(&self) -> Vec<u16> {
+    pub fn quads(&self) -> Vec<i32> {
         self.scene.quads().to_vec()
+    }
+
+    pub fn levels(&self) -> Vec<u32> {
+        self.scene.levels().to_vec()
     }
 
     pub fn draws(&self) -> Vec<f64> {
         self.scene.draws().to_vec()
     }
 
-    /// `source` is 0 for the path, 1 for the path with finer flattening, 2 for the baked lines.
+    /// `source` is 0 for the path, 1 for the path with finer flattening, 2 for the baked curves,
+    /// which are flattened to within `tolerance` pixels.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "plain values are simplest to pass from JS"
+    )]
     pub fn build_reference(
         &mut self,
         view_x: f64,
@@ -107,14 +117,15 @@ impl Harness {
         width: u16,
         height: u16,
         source: u8,
+        tolerance: f64,
     ) {
         let source = match source {
             0 => ReferenceSource::Path,
             1 => ReferenceSource::FinePath,
-            _ => ReferenceSource::BakedLines,
+            _ => ReferenceSource::Curves,
         };
         self.scene
-            .build_reference(view_x, view_y, view_scale, width, height, source);
+            .build_reference(view_x, view_y, view_scale, width, height, source, tolerance);
     }
 
     pub fn reference_instances(&self) -> Vec<u32> {

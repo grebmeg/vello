@@ -1,46 +1,38 @@
 // Copyright 2026 the Vello Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Baking a path into a transform-independent strip artifact.
+//! Baking a path into an artifact that is uploaded once and drawn under any pan and zoom.
 //!
-//! An artifact is generated once, at a _bake scale_, in its own pixel grid (_reference space_).
-//! It is uploaded once; panning and zooming only change the uniforms that map reference space
-//! to the screen. Because a screen pixel then no longer coincides with one reference pixel, a
-//! fragment has to read coverage around its own position, including from neighboring strips. An
-//! artifact therefore carries, in addition to what sparse strips already have:
+//! An artifact lives in its own pixel grid (_reference space_), at the scale it was baked at.
+//! Panning and zooming only change the uniforms that map reference space to the screen. An
+//! artifact has two independent parts, so that the page can compare them:
 //!
-//! - A row table and per-strip records, so that the shader can find the strip (or gap) that
-//!   contains any reference pixel.
-//! - Optionally, per-tile line segments and backdrop windings, from which the shader can compute
-//!   exact area coverage for any pixel footprint instead of resampling baked coverage.
-//! - Quads that partition the affected area, so that every screen pixel is shaded exactly once:
-//!   _band_ quads cover every tile within one tile of an edge, and _fill_ quads cover what
-//!   remains of the filled gaps.
+//! - The sparse strips of the path and their coverage, as Vello GPU has them today, with a row
+//!   table through which the shader finds the strip (or gap) at any reference pixel. Sampling
+//!   this coverage is exact as long as screen pixels coincide with reference pixels.
+//! - The outline of the path as curves, with a tile index, from which the shader computes the
+//!   exact area coverage of any screen pixel. See [`crate::curves`].
+//!
+//! Each part comes with quads that partition the area it affects, so that every screen pixel is
+//! shaded exactly once: _band_ quads where fragments have to look at the data, and _fill_ quads
+//! where they are fully covered.
 //!
 //! # Data layout
 //!
-//! [`Artifact::data`] is a sequence of texels of four `u32` words, in five sections whose offsets
+//! [`Artifact::data`] is a sequence of texels of four `u32` words, in six sections whose offsets
 //! are in [`Artifact::sections`]. All indices are relative to the start of their section.
 //!
-//! | Section  | One texel per   | Words                                                         |
-//! | -------- | --------------- | ------------------------------------------------------------- |
-//! | rows     | tile row        | first strip, strip count                                      |
-//! | strips   | strip           | `x0 \| tile count << 16`, alpha column, first tile, winding   |
-//! | alphas   | 4 pixel columns | one column per word, one byte per pixel row, as in Vello GPU  |
-//! | tiles    | tile in a strip | first segment, segment count, backdrop winding                |
-//! | segments | line segment    | `x0, y0, x1, y1` as `f32` bits, relative to the tile's origin |
+//! | Section | One texel per      | Words                                                        |
+//! | ------- | ------------------ | ------------------------------------------------------------ |
+//! | rows    | tile row           | first strip, strip count                                     |
+//! | strips  | strip              | `x0 \| tile count << 16`, alpha column, unused, winding      |
+//! | alphas  | 4 pixel columns    | one column per word, one byte per pixel row, as in Vello GPU |
+//! | curves  | a third of a curve | `p0.x, p0.y, p1.x, p1.y`, then `p2` and `p3`, then `sqrt_bend` |
+//! | lists   | 4 list entries     | one curve index per word                                     |
+//! | tiles   | indexed tile       | first list entry, list entry count, winding                  |
 //!
-//! The winding of a strip record is the winding number of the gap to its left. The winding to
-//! the right of the last strip of a row is zero.
-//!
-//! # Tile segments
-//!
-//! The winding number integrated over a rectangle inside a tile is the tile's backdrop times the
-//! rectangle's area, plus, for each segment of the tile, the signed area between the segment and
-//! the rectangle's right edge. The backdrop is the winding number just left of the tile's
-//! top-left corner. Where a line enters or leaves the tile through its left edge, the winding
-//! left of the tile changes from there down to the bottom of the tile; this is stored as an
-//! additional vertical segment along the left edge.
+//! Curve coordinates are `f32` bits. The winding of a strip record is the winding number of the
+//! gap to its left. The winding to the right of the last strip of a row is zero.
 
 use vello_common::flatten::Line;
 use vello_common::geometry::RectU16;
@@ -49,6 +41,7 @@ use vello_common::peniko::Fill;
 use vello_common::strip::visit_strip_fill_segments;
 use vello_common::tile::Tile;
 
+use crate::curves::{self, Curve, Index, Level};
 use crate::raster::{Rasterizer, fill_rule};
 use crate::shapes::PathItem;
 
@@ -62,10 +55,10 @@ const _: () = assert!(
 /// The largest width or height of an artifact, in reference pixels.
 pub const MAX_SIZE: u16 = 16384;
 
-/// Quad kind: sample coverage for every fragment.
-pub const QUAD_BAND: u16 = 0;
-/// Quad kind: every fragment is fully covered.
-pub const QUAD_FILL: u16 = 1;
+/// Last value of a strip quad whose fragments sample coverage.
+pub const QUAD_BAND: i32 = 0;
+/// Last value of a quad whose fragments are fully covered.
+pub const QUAD_FILL: i32 = -1;
 
 /// Texel offsets of the sections of [`Artifact::data`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -76,10 +69,12 @@ pub struct Sections {
     pub strips: u32,
     /// Start of the packed alpha columns.
     pub alphas: u32,
+    /// Start of the curves.
+    pub curves: u32,
+    /// Start of the curve lists.
+    pub lists: u32,
     /// Start of the tile records.
     pub tiles: u32,
-    /// Start of the line segments.
-    pub segments: u32,
     /// Total number of texels.
     pub end: u32,
 }
@@ -87,20 +82,28 @@ pub struct Sections {
 /// Sizes of the parts of an artifact.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
-    /// Number of flattened lines.
+    /// Number of lines the path flattens into at the bake scale.
     pub lines: u32,
     /// Number of strips.
     pub strips: u32,
     /// Number of coverage bytes.
     pub alpha_bytes: u32,
-    /// Number of tiles covered by strips.
-    pub tiles: u32,
-    /// Number of tile segments.
-    pub segments: u32,
-    /// Number of band quads.
+    /// Number of band quads of the strips.
     pub band_quads: u32,
-    /// Number of fill quads.
+    /// Number of fill quads of the strips.
     pub fill_quads: u32,
+    /// Number of curves.
+    pub curves: u32,
+    /// Number of tile records of the curve index, over all levels.
+    pub tiles: u32,
+    /// Number of list entries of the curve index, over all levels.
+    pub list_entries: u32,
+    /// Number of levels of the curve index.
+    pub levels: u32,
+    /// Number of bytes of [`Artifact::data`] taken by the strips and their coverage.
+    pub strip_bytes: u32,
+    /// Number of bytes of [`Artifact::data`] taken by the curves and their index.
+    pub curve_bytes: u32,
 }
 
 /// A path baked for rendering under any translation and scale.
@@ -120,10 +123,15 @@ pub struct Artifact {
     pub data: Vec<u32>,
     /// Section offsets into [`Self::data`], in texels.
     pub sections: Sections,
-    /// Quads as `[x0, x1, row, kind]` in tiles; all band quads come first.
-    pub quads: Vec<u16>,
-    /// The flattened path, in reference space.
+    /// The quads of the strips as `[x0, x1, row, kind]` in tiles, band quads first, followed
+    /// by the quads of the curve index. See [`Index::quads`].
+    pub quads: Vec<i32>,
+    /// The quads of each level of the curve index, as ranges of [`Self::quads`].
+    pub levels: Vec<Level>,
+    /// The path as flattened for the strips, in reference space.
     pub lines: Vec<Line>,
+    /// The outline of the path, in reference space.
+    pub curves: Vec<Curve>,
     /// Sizes for display.
     pub stats: Stats,
 }
@@ -157,18 +165,22 @@ impl Artifact {
         let transform = Affine::translate((-origin[0], -origin[1])) * Affine::scale(scale);
         let mut lines = Vec::new();
         raster.flatten(item, transform, cols * TILE, rows * TILE, &mut lines);
-        let mut artifact = Self::from_lines(raster, lines, fill_rule(item), cols, rows);
+        let mut curves = Vec::new();
+        curves::collect(&raster.outline(item, transform), &mut curves);
+        let mut artifact = Self::assemble(raster, lines, curves, fill_rule(item), cols, rows);
         artifact.scale = scale;
         artifact.origin = origin;
         artifact
     }
 
-    /// Bake `lines`, given in reference space, on a grid of `cols` by `rows` tiles.
+    /// Bake `lines` and `curves`, two forms of the same path in reference space, on a grid of
+    /// `cols` by `rows` tiles.
     ///
-    /// The lines must stay at least one tile away from the edges of the grid.
-    pub fn from_lines(
+    /// The path must stay at least one tile away from the edges of the grid.
+    fn assemble(
         raster: &mut Rasterizer,
         lines: Vec<Line>,
+        curves: Vec<Curve>,
         fill_rule: Fill,
         cols: u16,
         rows: u16,
@@ -187,7 +199,6 @@ impl Artifact {
                     x0: segment.tile_x0,
                     x1: segment.tile_x1,
                     alpha_col: segment.alpha_idx / u32::from(TILE),
-                    first_tile: 0,
                     winding: 0,
                 });
             },
@@ -196,78 +207,66 @@ impl Artifact {
 
         let mut crossings = row_crossings(&lines, rows);
         crossings.sort_unstable_by(|a, b| a.row.cmp(&b.row).then(a.x.total_cmp(&b.x)));
-        let tile_lines = tile_lines(&lines, cols, rows);
 
-        // Walk the strips' tiles, the crossings and the tile lines together. All three are
-        // ordered by row, then from left to right.
-        let mut tiles: Vec<[u32; 4]> = Vec::new();
-        let mut segments: Vec<[f32; 4]> = Vec::new();
-        let mut entries = tile_lines.iter().peekable();
+        // Walk the strips and the crossings together. Both are ordered by row, then from left to
+        // right.
         let mut crossing_idx = 0;
         let mut row = u16::MAX;
-        let mut backdrop = 0_i32;
+        let mut winding = 0_i32;
         // One past the last tile of the previous strip in the row.
         let mut gap_start = 0;
         for strip in &mut strips {
-            strip.first_tile = tiles.len() as u32;
             if strip.row != row {
                 row = strip.row;
-                backdrop = 0;
+                winding = 0;
                 crossing_idx = crossings.partition_point(|c| c.row < row);
                 gap_start = 0;
             }
-            let mut advance_backdrop = |x: f64| {
-                while let Some(crossing) = crossings.get(crossing_idx)
-                    && crossing.row == row
-                    && crossing.x < x
-                {
-                    backdrop += crossing.sign;
-                    crossing_idx += 1;
-                }
-                backdrop
-            };
             // Tile generation and `x_at` can disagree by a rounding error about the tile in which
             // a line starts or ends. The middle of the gap is far away from any such line.
             let gap_middle = f64::from(gap_start + strip.x0) * 0.5 * f64::from(TILE);
-            strip.winding = advance_backdrop(gap_middle);
-            gap_start = strip.x1;
-
-            for x in strip.x0..strip.x1 {
-                let left = f64::from(x * TILE);
-                let top = f64::from(row * TILE);
-                let backdrop = advance_backdrop(left);
-                let first_segment = segments.len();
-                while let Some(&&(entry_row, entry_col, line_idx)) = entries.peek() {
-                    if (entry_row, entry_col) > (row, x) {
-                        break;
-                    }
-                    if (entry_row, entry_col) == (row, x) {
-                        push_tile_segments(&lines[line_idx as usize], left, top, &mut segments);
-                    }
-                    entries.next();
-                }
-                tiles.push([
-                    first_segment as u32,
-                    (segments.len() - first_segment) as u32,
-                    backdrop as u32,
-                    0,
-                ]);
+            while let Some(crossing) = crossings.get(crossing_idx)
+                && crossing.row == row
+                && crossing.x < gap_middle
+            {
+                winding += crossing.sign;
+                crossing_idx += 1;
             }
+            strip.winding = winding;
+            gap_start = strip.x1;
         }
 
-        let (quads, band_quads) = build_quads(&strips, fill_rule, cols, rows);
+        let (mut quads, band_quads) = build_quads(&strips, fill_rule, cols, rows);
+        let strip_quads = (quads.len() / 4) as u32;
+        let index = Index::build(
+            &curves,
+            fill_rule,
+            f64::from(cols * TILE),
+            f64::from(rows * TILE),
+        );
+        quads.extend(&index.quads);
+        let levels = index
+            .levels
+            .iter()
+            .map(|level| Level {
+                first_quad: level.first_quad + strip_quads,
+                ..*level
+            })
+            .collect();
 
         // Assemble the sections.
-        let alpha_texels = alphas.len().div_ceil(16);
-        let sections = Sections {
+        let alpha_texels = alphas.len().div_ceil(16) as u32;
+        let mut sections = Sections {
             rows: 0,
             strips: u32::from(rows),
-            alphas: u32::from(rows) + strips.len() as u32,
-            tiles: u32::from(rows) + (strips.len() + alpha_texels) as u32,
-            segments: u32::from(rows) + (strips.len() + alpha_texels + tiles.len()) as u32,
-            end: u32::from(rows)
-                + (strips.len() + alpha_texels + tiles.len() + segments.len()) as u32,
+            ..Sections::default()
         };
+        sections.alphas = sections.strips + strips.len() as u32;
+        sections.curves = sections.alphas + alpha_texels;
+        sections.lists = sections.curves + 3 * curves.len() as u32;
+        sections.tiles = sections.lists + index.lists.len().div_ceil(4) as u32;
+        sections.end = sections.tiles + index.tiles.len() as u32;
+
         let mut data = Vec::with_capacity(sections.end as usize * 4);
         let mut strip_idx = 0;
         for row in 0..rows {
@@ -281,7 +280,7 @@ impl Artifact {
             data.extend([
                 u32::from(strip.x0) | (u32::from(strip.x1 - strip.x0) << 16),
                 strip.alpha_col,
-                strip.first_tile,
+                0,
                 strip.winding as u32,
             ]);
         }
@@ -292,9 +291,27 @@ impl Artifact {
                 .iter()
                 .map(|column| u32::from_le_bytes(*column)),
         );
+        data.resize(sections.curves as usize * 4, 0);
+        for curve in &curves {
+            let words = [
+                curve.p0[0],
+                curve.p0[1],
+                curve.p1[0],
+                curve.p1[1],
+                curve.p2[0],
+                curve.p2[1],
+                curve.p3[0],
+                curve.p3[1],
+                curve.sqrt_bend,
+                0.,
+                0.,
+                0.,
+            ];
+            data.extend(words.map(f32::to_bits));
+        }
+        data.extend(&index.lists);
         data.resize(sections.tiles as usize * 4, 0);
-        data.extend(tiles.iter().flatten());
-        data.extend(segments.iter().flatten().map(|v| v.to_bits()));
+        data.extend(index.tiles.iter().flatten());
         debug_assert_eq!(
             data.len(),
             sections.end as usize * 4,
@@ -305,10 +322,14 @@ impl Artifact {
             lines: lines.len() as u32,
             strips: strips.len() as u32,
             alpha_bytes: alphas.len() as u32,
-            tiles: tiles.len() as u32,
-            segments: segments.len() as u32,
             band_quads,
-            fill_quads: (quads.len() / 4) as u32 - band_quads,
+            fill_quads: strip_quads - band_quads,
+            curves: curves.len() as u32,
+            tiles: index.tiles.len() as u32,
+            list_entries: index.lists.len() as u32,
+            levels: index.levels.len() as u32,
+            strip_bytes: sections.curves * 16,
+            curve_bytes: (sections.end - sections.curves) * 16,
         };
         Self {
             scale: 1.,
@@ -319,8 +340,25 @@ impl Artifact {
             data,
             sections,
             quads,
+            levels,
             lines,
+            curves,
             stats,
+        }
+    }
+
+    /// The level of the curve index to draw at `zoom` screen pixels per reference pixel.
+    pub fn level_for(&self, zoom: f64) -> usize {
+        curves::level_for(zoom, self.levels.len())
+    }
+
+    /// The width and height of the tiles of `level` of the curve index, in reference pixels.
+    pub fn tile_size(&self, level: usize) -> [f64; 2] {
+        if level + 1 == self.levels.len() {
+            [f64::from(self.cols * TILE), f64::from(self.rows * TILE)]
+        } else {
+            let size = f64::from(u32::from(TILE) << level);
+            [size, size]
         }
     }
 }
@@ -333,7 +371,6 @@ struct StripRecord {
     /// One past the last tile column.
     x1: u16,
     alpha_col: u32,
-    first_tile: u32,
     /// Winding number of the gap to the left of the strip.
     winding: i32,
 }
@@ -351,8 +388,6 @@ fn sign(line: &Line) -> i32 {
 }
 
 /// The x coordinate of `line` at `y`, exact at the line's end points.
-///
-/// Backdrops and clipped segments are consistent because both get their coordinates from here.
 fn x_at(line: &Line, y: f64) -> f64 {
     let (p0x, p0y) = (f64::from(line.p0.x), f64::from(line.p0.y));
     let (p1x, p1y) = (f64::from(line.p1.x), f64::from(line.p1.y));
@@ -390,126 +425,8 @@ fn row_crossings(lines: &[Line], rows: u16) -> Vec<Crossing> {
     crossings
 }
 
-/// The tiles that each line passes through, as (row, column, line index), sorted.
-///
-/// This uses [`x_at`] like the backdrops and the clipped segments do, so that all three agree
-/// about which lines cross which tile edges. The tiles of `vello_common` are computed in `f32`
-/// and can differ from this by a rounding error.
-fn tile_lines(lines: &[Line], cols: u16, rows: u16) -> Vec<(u16, u16, u32)> {
-    let tile = f64::from(TILE);
-    let column = |x: f64| (x / tile).floor().clamp(0., f64::from(cols - 1)) as u16;
-    let mut entries = Vec::new();
-    for (idx, line) in lines.iter().enumerate() {
-        let (y_min, y_max) = (
-            f64::from(line.p0.y.min(line.p1.y)),
-            f64::from(line.p0.y.max(line.p1.y)),
-        );
-        let last_row = (y_max / tile).floor().min(f64::from(rows - 1));
-        let mut row = (y_min / tile).floor().max(0.);
-        while row <= last_row {
-            let top = row * tile;
-            let (xa, xb) = if y_min == y_max {
-                (f64::from(line.p0.x), f64::from(line.p1.x))
-            } else {
-                (
-                    x_at(line, y_min.max(top)),
-                    x_at(line, y_max.min(top + tile)),
-                )
-            };
-            for col in column(xa.min(xb))..=column(xa.max(xb)) {
-                entries.push((row as u16, col, idx as u32));
-            }
-            row += 1.;
-        }
-    }
-    entries.sort_unstable();
-    entries
-}
-
-/// Append the segments that `line` contributes to the tile whose top-left corner is
-/// (`left`, `top`).
-fn push_tile_segments(line: &Line, left: f64, top: f64, segments: &mut Vec<[f32; 4]>) {
-    let tile = f64::from(TILE);
-    let (right, bottom) = (left + tile, top + tile);
-    let (p0y, p1y) = (f64::from(line.p0.y), f64::from(line.p1.y));
-    let up = p0y > p1y;
-
-    let mut push = |upper: (f64, f64), lower: (f64, f64), up: bool| {
-        let local = |p: (f64, f64)| {
-            [
-                (p.0 - left).clamp(0., tile) as f32,
-                (p.1 - top).clamp(0., tile) as f32,
-            ]
-        };
-        let (p0, p1) = if up {
-            (local(lower), local(upper))
-        } else {
-            (local(upper), local(lower))
-        };
-        segments.push([p0[0], p0[1], p1[0], p1[1]]);
-    };
-
-    // Where a line crosses the tile's left edge, the winding left of the tile changes from
-    // there on down: it increases if the line moves to the right, and decreases otherwise.
-    let moves_right = line.p1.x > line.p0.x;
-
-    if p0y == p1y {
-        // A horizontal line has no area of its own, but it still crosses the left edge. A line
-        // along the top edge of the row is already part of the backdrop.
-        let (x_min, x_max) = (
-            f64::from(line.p0.x.min(line.p1.x)),
-            f64::from(line.p0.x.max(line.p1.x)),
-        );
-        if x_min < left && x_max >= left && p0y > top && p0y < bottom {
-            push((left, p0y), (left, bottom), moves_right);
-        }
-        return;
-    }
-
-    // `a` is the upper end of the part of the line inside the tile row, `b` the lower end.
-    let ya = p0y.min(p1y).max(top);
-    let yb = p0y.max(p1y).min(bottom);
-    if ya >= yb {
-        return;
-    }
-    let mut a = (x_at(line, ya), ya);
-    let mut b = (x_at(line, yb), yb);
-
-    let (a_is_left, b_is_left) = (a.0 < left, b.0 < left);
-    if a_is_left && b_is_left {
-        return;
-    }
-    if a_is_left != b_is_left {
-        let y = (a.1 + (left - a.0) * (b.1 - a.1) / (b.0 - a.0)).clamp(a.1, b.1);
-        if y < bottom {
-            push((left, y), (left, bottom), moves_right);
-        }
-        if a_is_left {
-            a = (left, y);
-        } else {
-            b = (left, y);
-        }
-    }
-
-    // What lies right of the tile does not affect coverage inside it.
-    let (a_is_right, b_is_right) = (a.0 > right, b.0 > right);
-    if a_is_right && b_is_right {
-        return;
-    }
-    if a_is_right != b_is_right {
-        let y = (a.1 + (right - a.0) * (b.1 - a.1) / (b.0 - a.0)).clamp(a.1, b.1);
-        if a_is_right {
-            a = (right, y);
-        } else {
-            b = (right, y);
-        }
-    }
-    if a.1 < b.1 {
-        push(a, b, up);
-    }
-}
-
-fn is_filled(winding: i32, fill_rule: Fill) -> bool {
+/// Whether a place with the given winding number is inside the path.
+pub(crate) fn is_filled(winding: i32, fill_rule: Fill) -> bool {
     match fill_rule {
         Fill::NonZero => winding != 0,
         Fill::EvenOdd => winding % 2 != 0,
@@ -519,7 +436,7 @@ fn is_filled(winding: i32, fill_rule: Fill) -> bool {
 /// Partition the area affected by the strips into band and fill quads.
 ///
 /// Returns the quads and the number of band quads.
-fn build_quads(strips: &[StripRecord], fill_rule: Fill, cols: u16, rows: u16) -> (Vec<u16>, u32) {
+fn build_quads(strips: &[StripRecord], fill_rule: Fill, cols: u16, rows: u16) -> (Vec<i32>, u32) {
     let mut row_ranges = vec![0..0; usize::from(rows)];
     let mut start = 0;
     for row in 0..rows {
@@ -576,7 +493,7 @@ fn build_quads(strips: &[StripRecord], fill_rule: Fill, cols: u16, rows: u16) ->
         }
         band.truncate(merged);
         for &(x0, x1) in &band {
-            band_quads.extend([x0, x1, row, QUAD_BAND]);
+            band_quads.extend([i32::from(x0), i32::from(x1), i32::from(row), QUAD_BAND]);
         }
 
         // Fill quads are the filled gaps of this row minus the band.
@@ -593,11 +510,16 @@ fn build_quads(strips: &[StripRecord], fill_rule: Fill, cols: u16, rows: u16) ->
                     Some(&(band_x0, band_x1)) if band_x0 <= x => x = band_x1,
                     Some(&(band_x0, _)) => {
                         let x1 = band_x0.min(gap_end);
-                        fill_quads.extend([x, x1, row, QUAD_FILL]);
+                        fill_quads.extend([i32::from(x), i32::from(x1), i32::from(row), QUAD_FILL]);
                         x = x1;
                     }
                     None => {
-                        fill_quads.extend([x, gap_end, row, QUAD_FILL]);
+                        fill_quads.extend([
+                            i32::from(x),
+                            i32::from(gap_end),
+                            i32::from(row),
+                            QUAD_FILL,
+                        ]);
                         x = gap_end;
                     }
                 }

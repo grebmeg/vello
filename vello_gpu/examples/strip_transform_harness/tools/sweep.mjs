@@ -18,28 +18,32 @@ for (let i = 2; i < process.argv.length; i += 2) {
     options[process.argv[i].replace(/^--/, '')] = process.argv[i + 1];
 }
 
-// The largest error allowed per pass, group of views and strategy. Results that are not listed
-// are informational: those strategies are approximations there. Where the result should be exact,
-// a layer may still differ by one level, because the cached renderer and the reference rasterize
-// the same geometry at different offsets in `f32`, and overlapping layers can add up.
+// The largest error allowed per pass, group of views and column. Results that are not listed are
+// informational. Where the result should be exact, a layer may still differ by one level, because
+// the cached renderer and the reference compute the same coverage along different paths in `f32`,
+// and overlapping layers can add up.
 const EXACT = 2;
-const ALL_EXACT = { nearest: EXACT, bilinear: EXACT, area: EXACT, analytic: EXACT };
-const ANALYTIC_EXACT = { analytic: EXACT };
+// Against a reference that is itself only close to the true shape.
+const CLOSE = 48;
+const GROUPS = [
+    'Integer pan',
+    'Objects moved by whole pixels',
+    'Fractional pan',
+    'Objects moved by fractions',
+    'Zoom out, down to 1/4',
+    'Zoom out, down to 1/50',
+    'Zoom in, up to 4×',
+    'Zoom in, up to 40×',
+];
+const everywhere = (limits) => Object.fromEntries(GROUPS.map((group) => [group, limits]));
+const ALPHAS_EXACT = { 'alphas, nearest': EXACT, 'alphas, bilinear': EXACT };
 const LIMITS = {
-    lines: {
-        'Integer pan': ALL_EXACT,
-        'Objects moved by whole pixels': ALL_EXACT,
-        'Fractional pan': ANALYTIC_EXACT,
-        'Objects moved by fractions': ANALYTIC_EXACT,
-        'Zoom out': ANALYTIC_EXACT,
-        'Zoom in': ANALYTIC_EXACT,
-    },
+    curves: everywhere({ 'curves, ¼ px': EXACT, 'curves, 1⁄64 px': EXACT }),
     path: {
-        'Integer pan': ALL_EXACT,
-        'Objects moved by whole pixels': ALL_EXACT,
-        'Fractional pan': ANALYTIC_EXACT,
-        'Objects moved by fractions': ANALYTIC_EXACT,
+        'Integer pan': ALPHAS_EXACT,
+        'Objects moved by whole pixels': ALPHAS_EXACT,
     },
+    fine: everywhere({ 'curves, 1⁄64 px': CLOSE }),
 };
 
 const profile = mkdtempSync(join(tmpdir(), 'strip-harness-'));
@@ -161,7 +165,7 @@ try {
             const row = [group.padEnd(nameWidth)];
             for (const column of columns) {
                 const { max, mean } = cells[column];
-                const limit = LIMITS[pass]?.[group]?.[column];
+                const limit = LIMITS[pass][group]?.[column];
                 const failed = limit !== undefined && max > limit;
                 failures += failed ? 1 : 0;
                 row.push(`${max} (${mean.toFixed(3)})${failed ? '!' : ''}`.padStart(20));

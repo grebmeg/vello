@@ -233,15 +233,6 @@ main {
     color: var(--text);
 }
 
-#toolbar .value {
-    color: var(--muted);
-    font-variant-numeric: tabular-nums;
-}
-
-#toolbar .value output {
-    color: var(--text);
-}
-
 .separator {
     width: 1px;
     height: 20px;
@@ -406,10 +397,6 @@ main {
 
 .chip.bad {
     background: color-mix(in srgb, var(--bad) 35%, var(--panel-2));
-}
-
-.warning {
-    color: var(--warn);
 }
 
 dialog {

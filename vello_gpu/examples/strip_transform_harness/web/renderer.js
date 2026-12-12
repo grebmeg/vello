@@ -7,10 +7,10 @@
 // read back and compared byte for byte.
 
 /** Coverage strategies of the cached renderer, indexed by the shader's `MODE`. */
-export const STRATEGIES = ['nearest', 'bilinear', 'area', 'analytic'];
+export const STRATEGIES = ['curves', 'nearest', 'bilinear'];
 
 /** What the reference renderer rasterizes, indexed by the `source` of `Harness.build_reference`. */
-export const REFERENCES = ['path', 'fine', 'lines'];
+export const REFERENCES = ['path', 'fine', 'curves'];
 
 /** Display modes of `Renderer.present`. */
 export const DISPLAYS = ['cached', 'reference', 'split', 'diff'];
@@ -23,20 +23,40 @@ const DRAW = {
     rows: 1,
     strips: 2,
     alphas: 3,
-    tiles: 4,
-    segments: 5,
-    gridRows: 7,
-    firstQuad: 8,
-    bandQuads: 9,
-    fillQuads: 10,
-    scale: 11,
-    originX: 12,
-    originY: 13,
-    x: 14,
-    y: 15,
-    color: 16,
-    evenOdd: 20,
+    gridRows: 4,
+    firstQuad: 5,
+    bandQuads: 6,
+    fillQuads: 7,
+    curves: 8,
+    lists: 9,
+    tiles: 10,
+    firstLevel: 11,
+    levels: 12,
+    width: 13,
+    height: 14,
+    scale: 15,
+    originX: 16,
+    originY: 17,
+    x: 18,
+    y: 19,
+    color: 20,
+    evenOdd: 24,
 };
+
+// Side length of a tile of the strips, and of the finest level of the curve index, in reference
+// pixels.
+const TILE = 4;
+const QUAD_BYTES = 16;
+
+/**
+ * The level of an artifact's curve index to draw at `zoom` screen pixels per reference pixel:
+ * the one whose pixels are at most as large as screen pixels, or the last one, which has all
+ * curves in one tile. `curves::level_for` in `src/curves.rs` has the same rule.
+ */
+export function levelFor(zoom, levels) {
+    const level = zoom >= 1 ? 0 : Math.ceil(-Math.log2(zoom) - 1e-9);
+    return Math.min(level, levels - 1);
+}
 
 function compile(gl, type, source, defines) {
     const shader = gl.createShader(type);
@@ -142,7 +162,7 @@ class Frame {
 
 export class Renderer {
     /** Fetches the shaders and creates a renderer for `canvas`. */
-    static async create(canvas, dataWidth, drawStride) {
+    static async create(canvas, dataWidth, drawStride, levelStride) {
         const sources = {};
         await Promise.all(
             SHADERS.map(async (name) => {
@@ -153,10 +173,10 @@ export class Renderer {
                 sources[name] = await response.text();
             }),
         );
-        return new Renderer(canvas, sources, dataWidth, drawStride);
+        return new Renderer(canvas, sources, dataWidth, drawStride, levelStride);
     }
 
-    constructor(canvas, sources, dataWidth, drawStride) {
+    constructor(canvas, sources, dataWidth, drawStride, levelStride) {
         const gl = canvas.getContext('webgl2', {
             alpha: false,
             antialias: false,
@@ -170,6 +190,7 @@ export class Renderer {
         this.gl = gl;
         this.canvas = canvas;
         this.drawStride = drawStride;
+        this.levelStride = levelStride;
         this.width = 0;
         this.height = 0;
         this.background = [1, 1, 1, 1];
@@ -204,6 +225,7 @@ export class Renderer {
         gl.bindVertexArray(null);
 
         this.draws = new Float64Array(0);
+        this.levels = new Uint32Array(0);
         gl.disable(gl.DEPTH_TEST);
         // Premultiplied source-over.
         gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -224,7 +246,7 @@ export class Renderer {
 
     /**
      * Uploads what changed in the scene's artifacts. Returns the number of bytes uploaded, which
-     * is zero unless objects were added, removed or baked again.
+     * is zero unless objects were added or removed.
      */
     syncScene(harness) {
         const gl = this.gl;
@@ -242,6 +264,7 @@ export class Renderer {
             bytes = words.byteLength + quads.byteLength;
         }
         this.draws = harness.draws();
+        this.levels = harness.levels();
         return bytes;
     }
 
@@ -256,9 +279,11 @@ export class Renderer {
 
     /**
      * Draws the artifacts under `view`, which maps world coordinates to device pixels as
-     * `p * view.scale + (view.x, view.y)`.
+     * `p * view.scale + (view.x, view.y)`. Nothing is uploaded: the view only sets uniforms and
+     * selects which of an artifact's quads are drawn. `tolerance` is how closely the `curves`
+     * strategy flattens curves, in device pixels.
      */
-    renderCached(view, strategy, showQuads) {
+    renderCached(view, strategy, tolerance, showQuads) {
         const gl = this.gl;
         const { program, uniforms } = this.cachedPrograms[STRATEGIES.indexOf(strategy)];
         this.beginFrame(this.cached);
@@ -273,25 +298,40 @@ export class Renderer {
 
         const draws = this.draws;
         for (let i = 0; i < draws.length; i += this.drawStride) {
-            const quads = draws[i + DRAW.bandQuads] + draws[i + DRAW.fillQuads];
+            // Reference space to device pixels.
+            const zoom = view.scale / draws[i + DRAW.scale];
+            let firstQuad = draws[i + DRAW.firstQuad];
+            let quads = draws[i + DRAW.bandQuads] + draws[i + DRAW.fillQuads];
+            let tile = [TILE, TILE];
+            let expand = 0;
+            if (strategy === 'curves') {
+                const levels = draws[i + DRAW.levels];
+                const level = levelFor(zoom, levels);
+                const entry = (draws[i + DRAW.firstLevel] + level) * this.levelStride;
+                firstQuad = this.levels[entry];
+                quads = this.levels[entry + 1] + this.levels[entry + 2];
+                if (level === levels - 1) {
+                    // The single quad that stands for the whole artifact.
+                    tile = [draws[i + DRAW.width], draws[i + DRAW.height]];
+                    expand = 1;
+                } else {
+                    tile = [TILE * 2 ** level, TILE * 2 ** level];
+                }
+            }
             if (quads === 0) {
                 continue;
             }
-            // Reference space to device pixels.
-            const zoom = view.scale / draws[i + DRAW.scale];
             const offsetX = view.x + view.scale * draws[i + DRAW.x] + zoom * draws[i + DRAW.originX];
             const offsetY = view.y + view.scale * draws[i + DRAW.y] + zoom * draws[i + DRAW.originY];
             gl.uniform1f(uniforms.u_zoom, zoom);
+            // The same value as `curves::sqrt_detail` in `src/curves.rs`.
+            gl.uniform1f(uniforms.u_sqrt_detail, Math.sqrt(zoom / (4 * tolerance)));
             gl.uniform2f(uniforms.u_offset, offsetX, offsetY);
-            gl.uniform4i(
-                uniforms.u_sections,
-                draws[i + DRAW.rows],
-                draws[i + DRAW.strips],
-                draws[i + DRAW.alphas],
-                draws[i + DRAW.tiles],
-            );
-            gl.uniform1i(uniforms.u_segments, draws[i + DRAW.segments]);
+            gl.uniform2f(uniforms.u_tile, tile[0], tile[1]);
+            gl.uniform1f(uniforms.u_expand, expand);
+            gl.uniform3i(uniforms.u_strips, draws[i + DRAW.rows], draws[i + DRAW.strips], draws[i + DRAW.alphas]);
             gl.uniform1i(uniforms.u_rows, draws[i + DRAW.gridRows]);
+            gl.uniform3i(uniforms.u_curves, draws[i + DRAW.curves], draws[i + DRAW.lists], draws[i + DRAW.tiles]);
             gl.uniform4f(
                 uniforms.u_color,
                 draws[i + DRAW.color] / 255,
@@ -300,7 +340,7 @@ export class Renderer {
                 draws[i + DRAW.color + 3] / 255,
             );
             gl.uniform1i(uniforms.u_even_odd, draws[i + DRAW.evenOdd]);
-            gl.vertexAttribIPointer(0, 4, gl.UNSIGNED_SHORT, 8, draws[i + DRAW.firstQuad] * 8);
+            gl.vertexAttribIPointer(0, 4, gl.INT, QUAD_BYTES, firstQuad * QUAD_BYTES);
             gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, quads);
         }
         gl.bindVertexArray(null);
@@ -310,10 +350,11 @@ export class Renderer {
      * Generates strips for `view` on the CPU, uploads and draws them. Returns the time spent
      * generating them and the number of bytes uploaded.
      */
-    renderReference(harness, view, source) {
+    renderReference(harness, view, source, tolerance) {
         const gl = this.gl;
         const start = performance.now();
-        harness.build_reference(view.x, view.y, view.scale, this.width, this.height, REFERENCES.indexOf(source));
+        const sourceIndex = REFERENCES.indexOf(source);
+        harness.build_reference(view.x, view.y, view.scale, this.width, this.height, sourceIndex, tolerance);
         const instances = harness.reference_instances();
         const alphas = harness.reference_alphas();
         const milliseconds = performance.now() - start;

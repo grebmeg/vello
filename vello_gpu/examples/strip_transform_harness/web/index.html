@@ -11,7 +11,7 @@
         <aside id="sidebar">
             <header>
                 <h1>Strip transform harness</h1>
-                <p>Sparse strips baked and uploaded once. Pan and zoom only change uniforms.</p>
+                <p>Geometry uploaded once. Pan and zoom only change uniforms.</p>
             </header>
 
             <section>
@@ -33,7 +33,7 @@
                 <h2>Self-test</h2>
                 <p class="hint">
                     Renders the scene under integer pans, fractional pans and zooms with every coverage strategy, and
-                    compares each frame against the reference. An empty canvas gets a default scene.
+                    compares each frame against each reference. An empty canvas gets a default scene.
                 </p>
                 <button id="sweep" type="button">Run self-test</button>
             </section>
@@ -42,41 +42,36 @@
         <main>
             <div id="toolbar">
                 <div>
-                    <label title="How the shader turns the baked data into coverage for a screen pixel">
+                    <label title="How the shader turns the uploaded data into coverage for a screen pixel">
                         Coverage
                         <select id="strategy">
-                            <option value="nearest">Nearest (whole-pixel snap)</option>
-                            <option value="bilinear">Bilinear resample</option>
-                            <option value="area">Area resample</option>
-                            <option value="analytic" selected>Analytic (baked lines)</option>
+                            <option value="curves" selected>Curves (exact area)</option>
+                            <option value="nearest">Alphas, nearest</option>
+                            <option value="bilinear">Alphas, bilinear</option>
                         </select>
                     </label>
 
-                    <label title="When artifacts are generated again. Between bakes, nothing is uploaded.">
-                        Bake
-                        <select id="bake-policy">
-                            <option value="manual" selected>Once (manual)</option>
-                            <option value="levels">Power-of-two levels</option>
-                            <option value="idle">At view scale when idle</option>
+                    <label
+                        title="How closely the Curves strategy flattens curves, in screen pixels. A view parameter: nothing is uploaded when it changes."
+                    >
+                        Tolerance
+                        <select id="tolerance">
+                            <option value="0.25" selected>¼ px (as Vello)</option>
+                            <option value="0.0625">1⁄16 px</option>
+                            <option value="0.015625">1⁄64 px</option>
                         </select>
                     </label>
-                    <span class="value" title="Reference pixels per world unit of the current artifacts">
-                        @ <output id="bake-scale">1</output>×
-                    </span>
-                    <button id="rebake" type="button" title="Bake all artifacts again at the current view scale">
-                        Bake now
-                    </button>
 
                     <span class="separator"></span>
 
                     <label
-                        title="What the cached frame is compared against: the path or the lines of the artifacts, flattened and rasterized at the view transform"
+                        title="What the cached frame is compared against: the curves of the artifacts or the path, flattened and rasterized by Vello at the view transform. Against the path, the two renderers flatten differently, each within its tolerance."
                     >
                         Reference
                         <select id="reference">
-                            <option value="path" selected>Path</option>
+                            <option value="curves" selected>Same curves</option>
+                            <option value="path">Path</option>
                             <option value="fine">Path, 8× finer</option>
-                            <option value="lines">Baked lines</option>
                         </select>
                     </label>
                     <label title="Move the view continuously: a slow pan, or zooming in and out">
@@ -117,7 +112,7 @@
                         <label>x <input id="view-x" type="number" step="0.25" /></label>
                         <label>y <input id="view-y" type="number" step="0.25" /></label>
                         <label>scale <input id="view-scale" type="number" step="0.05" min="0.01" /></label>
-                        <button id="view-reset" type="button" title="View at the bake scale, on whole pixels">
+                        <button id="view-reset" type="button" title="View at the scale the objects were added at, on whole pixels">
                             1:1
                         </button>
                         <button id="view-fit" type="button" title="Fit all objects">Fit</button>
@@ -147,7 +142,10 @@
             <footer id="status">
                 <span id="status-error" class="chip" title="Largest and mean channel difference between the frames, out of 255"></span>
                 <span id="status-pixels" title="Share of pixels that differ by more than 1 and by more than 8, and PSNR"></span>
-                <span id="status-zoom" title="Screen pixels per reference pixel"></span>
+                <span
+                    id="status-zoom"
+                    title="Screen pixels per reference pixel, and the level of the curve index that this zoom selects. Objects with fewer levels use their last."
+                ></span>
                 <span id="status-cached" title="What the cached renderer uploaded for this frame"></span>
                 <span id="status-reference" title="What regenerating strips for this frame cost"></span>
             </footer>
