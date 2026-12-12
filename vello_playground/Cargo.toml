@@ -22,6 +22,12 @@ rhai = { workspace = true, features = ["internals"] }
 skrifa = { workspace = true, features = ["std"] }
 vello_cpu = { workspace = true }
 
+[dev-dependencies]
+# `metadata` lists the registered functions, which the API reference test checks against. It
+# stays out of the library, where it would add hundreds of kilobytes to the WebAssembly module.
+rhai = { workspace = true, features = ["internals", "metadata"] }
+serde_json = { workspace = true }
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = { workspace = true }
 wasm-bindgen = { workspace = true }
