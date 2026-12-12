@@ -14,7 +14,8 @@ const LIVE_DELAY_MS = 250;
 
 /** @type {Renderer} */
 let renderer = null;
-let imagesLoaded = false;
+/** Frames wait while resources load, so that scripts using them don't fail at first. */
+let resourcesLoading = 0;
 let resolveExamples;
 const examplesLoaded = new Promise((resolve) => {
   resolveExamples = resolve;
@@ -30,21 +31,45 @@ function start() {
       for (const scene of scenes) scene.needsFrame = true;
     },
   });
-  fetch(BUNDLED_IMAGE.url)
-    .then((response) => response.blob())
-    .then(decodeImage)
-    .then((image) => renderer.setImage({ id: BUNDLED_IMAGE.id, ...image }))
-    .catch(() => {})
-    .finally(() => {
-      imagesLoaded = true;
-    });
+  loading(
+    fetch(BUNDLED_IMAGE.url)
+      .then((response) => response.blob())
+      .then(decodeImage)
+      .then((image) => renderer.setImage({ id: BUNDLED_IMAGE.id, ...image })),
+  ).catch(() => {});
   requestAnimationFrame(tick);
+}
+
+function loading(promise) {
+  resourcesLoading += 1;
+  return promise.finally(() => {
+    resourcesLoading -= 1;
+    for (const scene of scenes) scene.needsFrame = true;
+  });
 }
 
 function tick() {
   requestAnimationFrame(tick);
-  if (!renderer.ready || !imagesLoaded) return;
+  if (!renderer.ready || resourcesLoading > 0) return;
   for (const scene of scenes) scene.update();
+}
+
+/**
+ * Adds the resources of a shared scene (`{ kind, id, name, blob }`, as `decodeScene` returns them)
+ * for every scene on the page.
+ *
+ * @returns {Promise<Array>} the resources that could not be read.
+ */
+export async function addResources(resources) {
+  start();
+  const results = await Promise.allSettled(resources.map((resource) => loading((async () => {
+    if (resource.kind === 'font') {
+      await renderer.setFont({ id: resource.id, bytes: new Uint8Array(await resource.blob.arrayBuffer()) });
+    } else {
+      renderer.setImage({ id: resource.id, ...(await decodeImage(resource.blob)) });
+    }
+  })())));
+  return resources.filter((_, i) => results[i].status === 'rejected');
 }
 
 /** The bundled examples, as returned by `examples()` in the wasm module. */
@@ -70,7 +95,7 @@ export class LiveScene {
   /**
    * @param {HTMLCanvasElement} canvas
    * @param {object} options - `source`; `time`, the time in seconds to start at; `playing`,
-   *   whether time advances; `restingPointer`, the pointer position in CSS pixels that scripts
+   *   whether time advances; `restingPointer`, the pointer position in scene pixels that scripts
    *   see until the pointer moves over the canvas, which defaults to its center;
    *   `logicalWidth`, a width in logical pixels to draw the scene at and scale to the canvas,
    *   instead of drawing it at the canvas's CSS size; and `onResult(result)`, called with the
@@ -169,7 +194,8 @@ export class LiveScene {
 
     const ratio = window.devicePixelRatio || 1;
     const scale = this.logicalWidth ? this.logicalWidth / rect.width : 1;
-    const pointer = this.pointer ?? this.restingPointer ?? { x: rect.width / 2, y: rect.height / 2 };
+    const css = this.pointer ?? (this.restingPointer ? null : { x: rect.width / 2, y: rect.height / 2 });
+    const pointer = css ? { x: css.x * scale, y: css.y * scale } : this.restingPointer;
     const source = this.sourceText;
     this.inFlight = true;
     renderer.render({
@@ -179,8 +205,8 @@ export class LiveScene {
       pixelRatio: ratio / scale,
       time: this.time(),
       frame: this.frame,
-      mouseX: pointer.x * scale,
-      mouseY: pointer.y * scale,
+      mouseX: pointer.x,
+      mouseY: pointer.y,
       mouseDown: this.down,
     }).then(
       (frame) => {
@@ -218,9 +244,9 @@ export class LiveScene {
   }
 }
 
-/** Returns a playground link that opens `source`. */
-export async function playgroundLink(source) {
-  return `./#scene=${await encodeScene({ v: SCENE_VERSION, code: source }, [])}`;
+/** Returns a playground link that opens `source` with the resource `files` (see `encodeScene`). */
+export async function playgroundLink(source, files = []) {
+  return `./#scene=${await encodeScene({ v: SCENE_VERSION, code: source }, files)}`;
 }
 
 function errorText(error) {
@@ -229,12 +255,14 @@ function errorText(error) {
 }
 
 /**
- * Turns `figure`, which holds the script in a `<script type="text/x-vello-scene">`, into an
- * editable example: an editor, a live preview at least `data-height` CSS pixels tall, the
- * console output, and buttons to reset the code and open it in the playground.
+ * Turns `figure` into an editable example: an editor, a live preview at least `data-height` CSS
+ * pixels tall, the console output, and buttons to reset the code and open it in the playground.
+ * The script is `source`, or else the text of a `<script type="text/x-vello-scene">` in `figure`;
+ * `files` are the resources that the playground link includes, and `sceneOptions` go to the
+ * `LiveScene`.
  */
-export function mountExample(figure) {
-  const original = figure.querySelector('script[type="text/x-vello-scene"]').textContent
+export function mountExample(figure, { source = null, files = [], sceneOptions = {} } = {}) {
+  const original = source ?? figure.querySelector('script[type="text/x-vello-scene"]').textContent
     .replace(/^\n/, '')
     .trimEnd();
   figure.classList.add('live');
@@ -267,7 +295,7 @@ export function mountExample(figure) {
   editor.input.setAttribute('aria-label', 'Example source code');
   const fit = () => figure.style.setProperty('--lines', String(editor.value.split('\n').length));
   const updateLink = async () => {
-    open.href = await playgroundLink(editor.value);
+    open.href = await playgroundLink(editor.value, files);
   };
   const run = () => {
     clearTimeout(liveTimer);
@@ -278,6 +306,7 @@ export function mountExample(figure) {
   };
 
   const scene = new LiveScene(figure.querySelector('canvas'), {
+    ...sceneOptions,
     source: original,
     onResult(result) {
       editor.setError(result.ok || !result.line ? null : { line: result.line, message: result.message });
