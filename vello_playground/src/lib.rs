@@ -260,6 +260,10 @@ impl Playground {
         engine.set_max_string_size(1 << 20);
         engine.set_max_array_size(1 << 20);
         engine.set_max_map_size(1 << 16);
+        // Rhai lowers these limits in debug builds; use its release defaults in every build
+        // so that scripts which run on the web also run in debug tests.
+        engine.set_max_expr_depths(64, 32);
+        engine.set_max_call_levels(64);
         engine.set_strict_variables(true);
         let print_output = output.clone();
         engine.on_print(move |s| api::push_output(&print_output, s.to_owned()));
