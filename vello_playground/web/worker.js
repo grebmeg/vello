@@ -4,7 +4,7 @@
 // Runs scripts and renders them off the main thread, so that a slow script never freezes the
 // page. After a panic the module is in an unknown state, so the page replaces the worker.
 
-import init, { WasmPlayground, examples } from './pkg/vello_playground.js';
+import init, { WasmPlayground, apiReference, examples } from './pkg/vello_playground.js';
 
 let panicMessage = null;
 self.velloPlaygroundPanic = (message) => {
@@ -68,7 +68,7 @@ self.onmessage = (event) => {
 try {
   await init();
   playground = new WasmPlayground();
-  self.postMessage({ type: 'ready', examples: examples() });
+  self.postMessage({ type: 'ready', examples: examples(), reference: apiReference() });
 } catch (error) {
   self.postMessage({ type: 'crash', message: `could not load the playground: ${error}` });
 }

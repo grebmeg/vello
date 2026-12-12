@@ -84,6 +84,25 @@ export function highlight(source) {
   return html + escapeHtml(source.slice(last));
 }
 
+/**
+ * If the end of `source` is inside a comment, or a string or character literal, returns
+ * `{ kind, start }` with `kind` `'comment'` or `'string'` and the offset where it starts.
+ * Otherwise returns `null`.
+ */
+export function codeContext(source) {
+  // The end is inside a comment or string exactly when one more character would extend it.
+  const end = source.length;
+  for (const match of `${source}x`.matchAll(TOKEN)) {
+    if (match.index + match[0].length <= end) continue;
+    if (match.index >= end) return null;
+    const { comment, string, char } = match.groups;
+    if (comment) return { kind: 'comment', start: match.index };
+    if (string || char) return { kind: 'string', start: match.index };
+    return null;
+  }
+  return null;
+}
+
 /** Creates a `<pre>` with highlighted code. */
 export function codeBlock(source, className = 'snippet') {
   const pre = document.createElement('pre');

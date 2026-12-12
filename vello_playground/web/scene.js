@@ -4,6 +4,7 @@
 // Live scenes for pages other than the playground: canvases that render a script while they are
 // on screen, all through one shared renderer, and editable examples built on them.
 
+import { setReference } from './completion.js';
 import { Editor } from './editor.js';
 import { escapeHtml } from './highlight.js';
 import { BUNDLED_IMAGE, decodeImage, Renderer, RendererCrash } from './renderer.js';
@@ -23,7 +24,8 @@ const scenes = new Set();
 function start() {
   if (renderer) return;
   renderer = new Renderer({
-    onReady(examples) {
+    onReady(examples, reference) {
+      setReference(reference);
       resolveExamples(examples);
       for (const scene of scenes) scene.needsFrame = true;
     },

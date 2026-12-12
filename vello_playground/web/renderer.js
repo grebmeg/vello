@@ -16,7 +16,8 @@ export class RendererCrash extends Error {}
 
 export class Renderer {
   /**
-   * @param {object} callbacks - `onReady(examples)` each time a worker has loaded,
+   * @param {object} callbacks - `onReady(examples, reference)` each time a worker has loaded,
+   *   with the bundled examples and the API reference,
    *   `onCrash(message)` when a worker is replaced, and `onResourceError(id, message)` when a
    *   resource can't be added.
    */
@@ -111,7 +112,7 @@ export class Renderer {
         this.workerReady = true;
         this.examples = message.examples;
         for (const resource of this.resources.values()) this.send(resource);
-        this.callbacks.onReady(message.examples);
+        this.callbacks.onReady(message.examples, message.reference);
         this.pump();
         break;
       case 'resource':

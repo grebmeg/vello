@@ -4,6 +4,7 @@
 // The playground page: the editor, the frame loop, uploaded resources, the docs drawer, and
 // sharing.
 
+import { setReference } from './completion.js';
 import { DOCS } from './docs.js';
 import { Editor } from './editor.js';
 import { codeBlock, escapeHtml } from './highlight.js';
@@ -111,7 +112,8 @@ let renderer = null;
 
 function startRenderer() {
   renderer = new Renderer({
-    onReady(examples) {
+    onReady(examples, reference) {
+      setReference(reference);
       $('status').hidden = true;
       if (state.examples.length === 0) setExamples(examples);
       state.needsFrame = true;

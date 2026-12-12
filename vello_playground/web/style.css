@@ -377,6 +377,144 @@ button.icon {
   box-shadow: inset 2px 0 var(--danger);
 }
 
+/* Completions, signature help and hover docs */
+
+.assist-popup,
+.assist-tip {
+  position: fixed;
+  z-index: 50;
+  max-width: min(520px, calc(100vw - 8px));
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  box-shadow: 0 8px 28px rgb(0 0 0 / 0.45);
+  font: 12px/1.45 var(--sans);
+  font-variant-ligatures: none;
+  color: var(--text);
+}
+
+.assist-popup {
+  display: flex;
+  flex-direction: column;
+  width: 420px;
+  overflow: hidden;
+}
+
+.assist-list {
+  max-height: 220px;
+  margin: 0;
+  padding: 4px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.assist-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 5px;
+  cursor: pointer;
+  font: 12px var(--mono);
+  white-space: nowrap;
+}
+
+.assist-row:hover {
+  background: var(--surface-3);
+}
+
+.assist-row.selected {
+  background: rgb(108 140 255 / 0.25);
+}
+
+.assist-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.assist-name b {
+  color: var(--accent-2);
+  font-weight: 700;
+}
+
+.assist-type {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  text-align: right;
+  text-overflow: ellipsis;
+}
+
+.assist-kind {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  background: var(--surface-3);
+  color: var(--muted);
+  font: 700 10px/16px var(--mono);
+  text-align: center;
+}
+
+.assist-kind.kind-method,
+.assist-kind.kind-function,
+.assist-kind.kind-macro { color: var(--tok-fn); }
+.assist-kind.kind-type { color: var(--tok-ty); }
+.assist-kind.kind-constant { color: var(--tok-const); }
+.assist-kind.kind-variable,
+.assist-kind.kind-field,
+.assist-kind.kind-local { color: var(--tok-input); }
+.assist-kind.kind-keyword { color: var(--tok-kw); }
+
+.assist-swatch {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border: 1px solid rgb(255 255 255 / 0.25);
+  border-radius: 3px;
+}
+
+.assist-detail {
+  max-height: 160px;
+  padding: 8px 10px;
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+}
+
+.assist-tip {
+  padding: 8px 10px;
+  pointer-events: none;
+}
+
+.assist-block + .assist-block {
+  margin-top: 8px;
+}
+
+.assist-signature {
+  display: block;
+  font: 12px/1.5 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.assist-block p,
+.assist-more {
+  margin: 2px 0 0;
+  color: var(--muted);
+}
+
+.assist-block p code {
+  font: 11.5px var(--mono);
+  color: var(--text);
+}
+
+.assist-param {
+  border-bottom: 1px solid var(--accent-2);
+  font-weight: 700;
+}
+
 .error-bar {
   display: block;
   height: auto;

@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 // A code editor: a transparent <textarea> over a highlighted <pre>. The textarea keeps native
-// editing (caret, selection, IME, undo), and the <pre> follows its scroll position.
+// editing (caret, selection, IME, undo), and the <pre> follows its scroll position. Completions,
+// signature help and hover docs come from `completion.js`, once `setReference` has been called.
 
+import { Assist } from './completion.js';
 import { highlight } from './highlight.js';
 
 const INDENT = '    ';
@@ -36,8 +38,11 @@ export class Editor {
     this.lineCount = 0;
     this.error = null;
 
-    this.input.addEventListener('input', () => {
+    this.assist = new Assist(this);
+
+    this.input.addEventListener('input', (e) => {
       this.refresh();
+      this.assist.onInput(e);
       this.onChange(this.input.value);
     });
     this.input.addEventListener('scroll', () => this.syncScroll());
@@ -50,6 +55,8 @@ export class Editor {
 
   /** Replaces the whole text, which also clears the undo history. */
   set value(text) {
+    this.assist.close();
+    this.assist.hideTip();
     this.input.value = text;
     this.input.setSelectionRange(0, 0);
     this.input.scrollTop = 0;
@@ -142,6 +149,7 @@ export class Editor {
   }
 
   keydown(e) {
+    if (this.assist.keydown(e)) return;
     const mod = e.ctrlKey || e.metaKey;
     const { value, selectionStart: start, selectionEnd: end } = this.input;
     if (mod && (e.key === 'Enter' || e.key === 's')) {

@@ -23,7 +23,10 @@ The script runs from the top every frame, with `ctx` (the render context), `widt
 `time`, `frame`, `mouse` and `mouse_down` in scope. Common Rust syntax that Rhai lacks, such as
 `let mut`, references, type annotations, tuples and `as` casts, is rewritten into Rhai before the
 script is compiled, keeping lines and columns intact so that errors point at the right place.
-The Docs button in the playground lists the whole API with runnable snippets.
+The Docs button in the playground lists the whole API with runnable snippets. The editor completes
+names as you type (or on Ctrl+Space), shows the signature of the call under the cursor, and
+shows the docs of a name on hover. These come from the API reference in `src/reference.rs`, which
+a test checks against the functions registered with the engine, so new API needs docs to pass.
 
 The [guide](https://linebender.org/vello/playground/learn.html) (`web/learn.html`) teaches the
 drawing API chapter by chapter, with live examples that readers can edit; a test runs every one
@@ -73,10 +76,11 @@ cargo test -p vello_playground
 ## Layout
 
 - `src/` is the engine: `rustish.rs` rewrites Rust syntax into Rhai, `api.rs` registers the Vello
-  API, `canvas.rs` wraps the Vello CPU render context with the limits that keep scripts from
-  hanging or crashing the page, and `web.rs` holds the `wasm-bindgen` bindings.
+  API, `reference.rs` documents it for the editor, `canvas.rs` wraps the Vello CPU render context
+  with the limits that keep scripts from hanging or crashing the page, and `web.rs` holds the
+  `wasm-bindgen` bindings.
 - `scripts/` holds the bundled examples: a tour of the API, and the gallery in `scripts/gallery/`.
 - `web/` is the front end, plain ES modules with no build step. Scripts run and render in a Web
   Worker (`worker.js`), which `renderer.js` replaces if it crashes or takes too long. The
   playground is `index.html` and `main.js`; the guide and the gallery embed live scenes with
-  `scene.js`.
+  `scene.js`. The editor is `editor.js`, with completions and hover docs in `completion.js`.
