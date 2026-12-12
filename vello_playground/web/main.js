@@ -392,10 +392,25 @@ function setExamples(examples) {
     groups[example.gallery].append(option);
   }
   select.append(groups.false, groups.true);
+  const linked = linkedExample();
   if (!editor.value) {
-    editor.value = examples[0].source;
+    editor.value = (linked ?? examples[0]).source;
     run();
+  } else if (linked) {
+    openExample(linked);
   }
+}
+
+/** The example that a link ending in `#example=` and its ID opens, if any. */
+function linkedExample() {
+  const id = new URLSearchParams(location.hash.slice(1)).get('example');
+  return id ? state.examples.find((example) => example.id === id) : undefined;
+}
+
+function openExample(example) {
+  if (example.source === editor.value) return;
+  replaceSource(example.source);
+  toast(`Loaded “${example.name}”. Press Ctrl+Z to get your code back.`);
 }
 
 /** Replaces the editor's text as one undoable edit, and runs it. */
@@ -417,9 +432,7 @@ function restartClock() {
 $('examples').addEventListener('change', (e) => {
   const example = state.examples[Number(e.target.value)];
   e.target.selectedIndex = 0;
-  if (!example || example.source === editor.value) return;
-  replaceSource(example.source);
-  toast(`Loaded “${example.name}”. Press Ctrl+Z to get your code back.`);
+  if (example) openExample(example);
 });
 
 // Sharing
@@ -573,8 +586,13 @@ async function addSharedImages(images) {
   return { moved, failed };
 }
 
-/** Opens a share link pasted into a page that is already open. */
+/** Opens a share or example link pasted into a page that is already open. */
 window.addEventListener('hashchange', async () => {
+  const example = linkedExample();
+  if (example) {
+    openExample(example);
+    return;
+  }
   const scene = await sharedScene();
   if (!scene) return;
   const link = location.href;

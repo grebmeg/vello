@@ -25,6 +25,12 @@ The script runs from the top every frame, with `ctx` (the render context), `widt
 script is compiled, keeping lines and columns intact so that errors point at the right place.
 The Docs button in the playground lists the whole API with runnable snippets.
 
+The [guide](https://linebender.org/vello/playground/learn.html) (`web/learn.html`) teaches the
+drawing API chapter by chapter, with live examples that readers can edit; a test runs every one
+of them. The [gallery](https://linebender.org/vello/playground/gallery.html) shows the bundled
+examples, including scenes such as charts, user interfaces and maps from `scripts/gallery/`, and
+opens them in the playground with links such as `#example=bar-chart`.
+
 Uploaded images get an ID, shown in the Images panel, which scripts use as `Image::new(id)`.
 Image 0 is a bundled photo. Uploads are kept in the browser's IndexedDB.
 
@@ -66,6 +72,8 @@ cargo test -p vello_playground
 - `src/` is the engine: `rustish.rs` rewrites Rust syntax into Rhai, `api.rs` registers the Vello
   API, `canvas.rs` wraps the Vello CPU render context with the limits that keep scripts from
   hanging or crashing the page, and `web.rs` holds the `wasm-bindgen` bindings.
-- `scripts/` holds the bundled examples.
+- `scripts/` holds the bundled examples: a tour of the API, and the gallery in `scripts/gallery/`.
 - `web/` is the front end, plain ES modules with no build step. Scripts run and render in a Web
-  Worker (`worker.js`), which the page replaces if it crashes or takes too long.
+  Worker (`worker.js`), which `renderer.js` replaces if it crashes or takes too long. The
+  playground is `index.html` and `main.js`; the guide and the gallery embed live scenes with
+  `scene.js`.

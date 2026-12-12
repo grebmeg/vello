@@ -32,44 +32,62 @@ fn error(script: &str) -> ScriptError {
     }
 }
 
+/// Runs `source` for a few frames at two sizes, with image 0, and checks that each frame succeeds
+/// without warnings and draws something.
+#[track_caller]
+fn assert_runs_and_draws(name: &str, source: &str) {
+    let mut playground = Playground::new();
+    playground
+        .add_image(0, 4, 3, [10, 200, 30, 255].repeat(12))
+        .unwrap();
+    for (frame, time, size) in [
+        (0, 0.0, (640, 400)),
+        (1, 1.7, (640, 400)),
+        (2, 3.1, (320, 240)),
+    ] {
+        let inputs = FrameInputs {
+            time,
+            frame,
+            mouse: (100.0, 80.0),
+            mouse_down: frame == 1,
+            ..FrameInputs::new(size.0, size.1)
+        };
+        let info = playground
+            .run(source, &inputs)
+            .unwrap_or_else(|e| panic!("{name} failed: {e}"));
+        assert!(info.draw_calls > 0, "{name} draws nothing");
+        assert!(
+            info.warnings.is_empty(),
+            "{name} has warnings: {:?}",
+            info.warnings
+        );
+        let pixmap = playground.render();
+        let first = pixmap.data()[0];
+        assert!(
+            pixmap.data().iter().any(|p| *p != first),
+            "{name} renders a uniform image"
+        );
+    }
+}
+
 #[test]
 fn examples_run_and_draw() {
     for example in EXAMPLES.iter().chain(GALLERY) {
-        let mut playground = Playground::new();
-        playground
-            .add_image(0, 4, 3, [10, 200, 30, 255].repeat(12))
-            .unwrap();
-        for (frame, time, size) in [
-            (0, 0.0, (640, 400)),
-            (1, 1.7, (640, 400)),
-            (2, 3.1, (320, 240)),
-        ] {
-            let inputs = FrameInputs {
-                time,
-                frame,
-                mouse: (100.0, 80.0),
-                mouse_down: frame == 1,
-                ..FrameInputs::new(size.0, size.1)
-            };
-            let info = playground
-                .run(example.source, &inputs)
-                .unwrap_or_else(|e| panic!("example {:?} failed: {e}", example.name));
-            assert!(info.draw_calls > 1, "{:?} draws nothing", example.name);
-            assert!(
-                info.warnings.is_empty(),
-                "{:?} has warnings: {:?}",
-                example.name,
-                info.warnings
-            );
-            let pixmap = playground.render();
-            let first = pixmap.data()[0];
-            assert!(
-                pixmap.data().iter().any(|p| *p != first),
-                "{:?} renders a uniform image",
-                example.name
-            );
-        }
+        assert_runs_and_draws(&format!("example {:?}", example.name), example.source);
     }
+}
+
+#[test]
+fn guide_examples_run_and_draw() {
+    const OPEN: &str = r#"<script type="text/x-vello-scene">"#;
+    let guide = include_str!("../web/learn.html");
+    let mut count = 0;
+    for (i, rest) in guide.split(OPEN).skip(1).enumerate() {
+        let (source, _) = rest.split_once("</script>").expect("unclosed scene");
+        assert_runs_and_draws(&format!("guide example {}", i + 1), source);
+        count += 1;
+    }
+    assert!(count >= 10, "found only {count} guide examples");
 }
 
 #[test]

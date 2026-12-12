@@ -191,6 +191,31 @@ button.icon {
   font-weight: 700;
 }
 
+.page-nav {
+  display: flex;
+  gap: 4px;
+}
+
+.page-nav a,
+.page-link {
+  padding: 4px 10px;
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 14px;
+  text-decoration: none;
+}
+
+.page-nav a:hover,
+.page-link:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.page-nav a[aria-current="page"] {
+  color: var(--text);
+  background: var(--surface-2);
+}
+
 .toggle {
   display: inline-flex;
   align-items: center;
@@ -711,6 +736,17 @@ button.chip::after {
   border: 1px solid var(--border);
   border-radius: 7px;
   background: var(--bg);
+}
+
+.docs-guide {
+  margin: 0;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.docs-guide a {
+  color: var(--accent-2);
 }
 
 .docs-content {

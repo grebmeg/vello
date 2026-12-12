@@ -60,7 +60,11 @@ cargo run -p with_winit --release
 
 To draw with Vello without installing anything, open the
 [Vello Playground](https://linebender.org/vello/playground/), which renders
-scenes written in Rust-like code with Vello CPU in the browser.
+scenes written in Rust-like code with Vello CPU in the browser. Its
+[guide](https://linebender.org/vello/playground/learn.html) introduces the
+drawing API with live examples, and its
+[gallery](https://linebender.org/vello/playground/gallery.html) has complete
+scenes to start from.
 
 Package-specific setup and API examples are in the
 [`vello_cpu`](vello_cpu), [`vello_gpu`](vello_gpu), and
