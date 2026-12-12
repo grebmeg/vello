@@ -1,18 +1,17 @@
 // Copyright 2026 the Vello Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-// The playground page: the editor, the frame loop, the worker that renders, uploaded images,
-// the docs drawer, and sharing.
+// The playground page: the editor, the frame loop, uploaded images, the docs drawer, and
+// sharing.
 
 import { DOCS } from './docs.js';
 import { Editor } from './editor.js';
 import { codeBlock, escapeHtml } from './highlight.js';
+import { Renderer, RendererCrash } from './renderer.js';
 
 const SOURCE_KEY = 'vello-playground:source';
 const LIVE_KEY = 'vello-playground:live';
 const LAYOUT_KEY = 'vello-playground:layout';
-/** A frame that takes longer than this is assumed to be stuck, and the worker is replaced. */
-const WATCHDOG_MS = 8000;
 /** Uploaded images are scaled down to fit in this many pixels on each side. */
 const MAX_IMAGE_SIDE = 4096;
 const LIVE_DELAY_MS = 250;
@@ -30,14 +29,11 @@ const context2d = canvas.getContext('2d');
 
 const state = {
   examples: [],
-  worker: null,
-  workerReady: false,
   /** The source that is rendered; with Live on, it follows the editor after a short delay. */
   runSource: '',
   /** A source that crashed the worker, which is not run again until it changes. */
   crashedSource: null,
   inFlight: null,
-  seq: 0,
   needsFrame: true,
   playing: true,
   clockStart: performance.now(),
@@ -107,54 +103,25 @@ live.addEventListener('change', () => {
   if (live.checked) run();
 });
 
-// Worker
+// Renderer
 
-function startWorker() {
-  const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
-  state.worker = worker;
-  state.workerReady = false;
-  worker.onmessage = (event) => onWorkerMessage(worker, event.data);
-  worker.onerror = (event) => {
-    event.preventDefault();
-    replaceWorker(`the renderer stopped: ${event.message || 'unknown error'}`);
-  };
-}
+/** @type {Renderer} */
+let renderer = null;
 
-function replaceWorker(message) {
-  state.worker?.terminate();
-  if (state.inFlight) clearTimeout(state.inFlight.watchdog);
-  state.inFlight = null;
-  state.crashedSource = state.runSource;
-  showError({ message, crash: true });
-  startWorker();
-}
-
-function onWorkerMessage(worker, message) {
-  if (worker !== state.worker) return;
-  switch (message.type) {
-    case 'ready':
-      state.workerReady = true;
+function startRenderer() {
+  renderer = new Renderer({
+    onReady(examples) {
       $('status').hidden = true;
-      if (state.examples.length === 0) setExamples(message.examples);
-      for (const image of state.images.values()) sendImage(image);
+      if (state.examples.length === 0) setExamples(examples);
       state.needsFrame = true;
-      break;
-    case 'image':
-      if (message.error) toast(`Image ${message.id} could not be added: ${message.error}`);
-      break;
-    case 'frame':
-      onFrame(message);
-      break;
-    case 'crash':
-      replaceWorker(`the renderer crashed: ${message.message}`);
-      break;
-  }
-}
-
-function sendImage(image) {
-  if (!state.workerReady) return;
-  const rgba = image.rgba.slice().buffer;
-  state.worker.postMessage({ type: 'image', id: image.id, width: image.width, height: image.height, rgba }, [rgba]);
+    },
+    onCrash(message) {
+      state.inFlight = null;
+      state.crashedSource = state.runSource;
+      showError({ message, crash: true });
+    },
+    onImageError: (id, message) => toast(`Image ${id} could not be added: ${message}`),
+  });
 }
 
 // Frame loop
@@ -177,7 +144,7 @@ function canvasSize() {
 function tick() {
   requestAnimationFrame(tick);
   $('clock').textContent = `${time().toFixed(2)} s`;
-  if (!state.workerReady || !state.imagesLoaded || state.inFlight) return;
+  if (!renderer.ready || !state.imagesLoaded || state.inFlight) return;
   if (state.runSource === state.crashedSource) return;
   const animating = state.playing && state.inputs.animated && !state.error;
   if (!state.needsFrame && !animating) return;
@@ -195,22 +162,19 @@ function tick() {
     mouseY: state.pointer.y,
     mouseDown: state.pointer.down,
   };
-  const seq = ++state.seq;
-  state.inFlight = {
-    seq,
-    inputs,
-    watchdog: setTimeout(
-      () => replaceWorker(`the scene took longer than ${WATCHDOG_MS / 1000} s to draw, so it was stopped`),
-      WATCHDOG_MS,
-    ),
-  };
-  state.worker.postMessage({ type: 'frame', seq, ...inputs });
+  const request = { inputs };
+  state.inFlight = request;
+  renderer.render(inputs).then(
+    (frame) => {
+      if (state.inFlight === request) onFrame(inputs, frame);
+    },
+    (error) => {
+      if (!(error instanceof RendererCrash)) throw error;
+    },
+  );
 }
 
-function onFrame({ seq, result, pixels, width, height, scriptMs, renderMs }) {
-  if (!state.inFlight || seq !== state.inFlight.seq) return;
-  clearTimeout(state.inFlight.watchdog);
-  const { inputs } = state.inFlight;
+function onFrame(inputs, { result, pixels, width, height, scriptMs, renderMs }) {
   state.inFlight = null;
   state.inputs = { animated: result.animated, interactive: result.interactive };
 
@@ -731,7 +695,7 @@ async function decodeImage(blob) {
 function addImage(image) {
   state.images.set(image.id, image);
   state.nextImageId = Math.max(state.nextImageId, image.id + 1);
-  sendImage(image);
+  renderer.setImage(image);
   renderImages();
   state.needsFrame = true;
 }
@@ -763,7 +727,7 @@ function removeImage(id) {
   state.images.delete(id);
   URL.revokeObjectURL(image.url);
   imageDb.delete(id);
-  if (state.workerReady) state.worker.postMessage({ type: 'removeImage', id });
+  renderer.removeImage(id);
   renderImages();
   state.needsFrame = true;
 }
@@ -1003,7 +967,7 @@ if (initial) {
   run();
 }
 if (shared) applySharedInputs(shared);
-startWorker();
+startRenderer();
 requestAnimationFrame(tick);
 loadImages()
   .then(async () => {
@@ -1014,4 +978,14 @@ loadImages()
   });
 
 // Exposed for automated tests of the page.
-window.velloPlayground = { editor, state, run, replaceSource, uploadImages, selectTab };
+window.velloPlayground = {
+  editor,
+  state,
+  get renderer() {
+    return renderer;
+  },
+  run,
+  replaceSource,
+  uploadImages,
+  selectTab,
+};
