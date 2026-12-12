@@ -16,22 +16,27 @@ const TOLERANCE = 0.25;
 
 /**
  * The scenes. `build` adds objects that fill a viewport of `width` by `height` device pixels
- * when the view scale equals the bake scale, which it returns.
+ * when the view scale equals the bake scale, which it returns. Views zoom about the point
+ * `anchor` of the viewport, given as fractions of its size.
  */
 const SCENES = [
     {
         name: 'Tiger',
         hint: '182 overlapping paths, scaled to fill the canvas',
+        anchor: [0.5, 0.5],
         build: (context) => fitGrid(context, ['tiger'], 1),
     },
     {
         name: 'Text',
         hint: 'the canvas filled with 14 px text',
+        anchor: [0.5, 0.5],
         build: (context) => tile(context, 'text_small', 18, 8),
     },
     {
         name: 'Shapes',
         hint: 'twelve single-path shapes on a grid',
+        // The middle of the gear.
+        anchor: [0.875, 0.167],
         build: (context) =>
             fitGrid(
                 context,
@@ -169,11 +174,11 @@ export async function runBenchmark({ harness, renderer, palette, bakeScale, onPr
             views: [],
         };
         for (const zoom of BENCH_ZOOMS) {
-            // About the center, and off the pixel grid like most views are.
+            // Off the pixel grid, like most views are.
             const view = {
                 scale: bake * zoom,
-                x: (width / 2) * (1 - zoom) + 0.37,
-                y: (height / 2) * (1 - zoom) + 0.21,
+                x: scene.anchor[0] * width * (1 - zoom) + 0.37,
+                y: scene.anchor[1] * height * (1 - zoom) + 0.21,
             };
             const row = { zoom };
             for (const strategy of ['curves', 'nearest']) {
