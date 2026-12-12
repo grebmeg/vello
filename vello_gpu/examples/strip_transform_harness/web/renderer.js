@@ -439,6 +439,15 @@ export class Renderer {
         for (let i = 0; i < draws.length; i += this.drawStride) {
             // Reference space to device pixels.
             const zoom = view.scale / draws[i + DRAW.scale];
+            const offsetX = view.x + view.scale * draws[i + DRAW.x] + zoom * draws[i + DRAW.originX];
+            const offsetY = view.y + view.scale * draws[i + DRAW.y] + zoom * draws[i + DRAW.originY];
+            // The path is inside the artifact, so it covers no pixel further than one pixel away
+            // from it, whatever the quads of its tiles reach.
+            const right = offsetX + zoom * draws[i + DRAW.width];
+            const bottom = offsetY + zoom * draws[i + DRAW.height];
+            if (right < -1 || bottom < -1 || offsetX > this.width + 1 || offsetY > this.height + 1) {
+                continue;
+            }
             let firstQuad = draws[i + DRAW.firstQuad];
             let quads = draws[i + DRAW.quads];
             let tile = [TILE, TILE];
@@ -469,8 +478,6 @@ export class Renderer {
                 continue;
             }
             drawn.quads += quads;
-            const offsetX = view.x + view.scale * draws[i + DRAW.x] + zoom * draws[i + DRAW.originX];
-            const offsetY = view.y + view.scale * draws[i + DRAW.y] + zoom * draws[i + DRAW.originY];
             gl.uniform1f(uniforms.u_zoom, zoom);
             // The same value as `curves::sqrt_detail` in `src/curves.rs`.
             gl.uniform1f(uniforms.u_sqrt_detail, Math.sqrt(zoom / (4 * tolerance)) / SQRT_BEND_SCALE);

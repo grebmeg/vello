@@ -179,8 +179,9 @@ counts to compare index settings, and the page on the device of interest for tim
   index: 16 bytes per tile and level.
 - A fragment loops over the curves of its tile, which are few as long as tiles are a few pixels
   large and the path's features are not much smaller than a pixel.
-- Each level of the index is a separate set of quads; a view that zooms in far draws all quads
-  of the finest level, including those outside the viewport.
+- Each level of the index is a separate set of quads. Artifacts outside the viewport are
+  skipped, but a view that zooms in far on an artifact draws all quads of its finest level,
+  including those outside the viewport.
 - Only translation and uniform scale are implemented.
 - Removing an object compacts the data, which uploads the objects after it again.
 
