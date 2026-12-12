@@ -112,6 +112,17 @@ fn numeric_casts_follow_rust() {
 }
 
 #[test]
+fn rects_move_by_vectors() {
+    let script = r#"
+        let rect = Rect::new(0.0, 0.0, 8.0, 8.0) + Vec2::new(16.0, 16.0);
+        ctx.set_paint(css::RED);
+        ctx.fill_rect(&(rect.clone() - Vec2::new(4.0, 4.0)));
+    "#;
+    assert_eq!(pixel(script, 14, 14), [255, 0, 0, 255]);
+    assert_eq!(pixel(script, 6, 6), [0, 0, 0, 0]);
+}
+
+#[test]
 fn draws_uploaded_images() {
     let script = "ctx.draw_image(Image::new(7), Rect::new(0.0, 0.0, 16.0, 16.0));";
     assert_eq!(pixel(script, 8, 8), [255, 0, 0, 255]);

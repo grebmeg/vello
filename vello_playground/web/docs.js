@@ -254,7 +254,9 @@ ctx.reset_transform();`,
       <code>&amp;mut</code>, type annotations, tuples, <code>as</code> casts between number
       types, numeric suffixes such as <code>1.0_f64</code>, and the <code>println!</code>,
       <code>format!</code>, <code>vec!</code>, <code>dbg!</code>, <code>assert!</code> and
-      <code>panic!</code> macros, and <code>for (i, x) in v.iter().enumerate()</code>. Tuples are arrays, so write <code>t[0]</code> rather than
+      <code>panic!</code> macros, and <code>for (i, x) in v.iter().enumerate()</code>. Values are
+      copied when assigned, so <code>.clone()</code> is accepted but never needed. Tuples are
+      arrays, so write <code>t[0]</code> rather than
       <code>t.0</code>. There are no structs, enums, traits or <code>match</code>; use object maps
       (<code>#{ x: 1.0 }</code>) and <code>switch</code> instead.`,
     code: `let mut points: Vec<(f64, f64)> = vec![];

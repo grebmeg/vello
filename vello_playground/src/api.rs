@@ -512,6 +512,8 @@ fn register_geometry(engine: &mut Engine) {
         },
     );
     engine.register_fn("abs", |r: &mut Rect| r.abs());
+    engine.register_fn("+", |r: Rect, v: Vec2| r + v);
+    engine.register_fn("-", |r: Rect, v: Vec2| r - v);
 
     module(engine, "RoundedRect", |m| {
         m.set_native_fn(
@@ -1463,6 +1465,8 @@ fn register_math(engine: &mut Engine) {
         },
     );
 
+    // Assignment already copies values, so `clone` only needs to exist for Rust code.
+    engine.register_fn("clone", |v: &mut Dynamic| v.clone());
     engine.register_fn("iter", |a: &mut Array| a.clone());
     engine.register_fn("into_iter", |a: Array| a);
     engine.register_fn("rev", |a: &mut Array| -> Array {
