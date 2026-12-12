@@ -39,10 +39,49 @@
             </section>
 
             <section>
+                <h2>Curve index</h2>
+                <p class="hint">
+                    The tile grids through which a pixel finds its curves. Smaller tiles leave fewer curves to each
+                    pixel and take more memory. A change bakes and uploads all objects again.
+                </p>
+                <div id="index-options">
+                    <label title="The size of the tiles of the finest grid, in reference pixels. It is also drawn at all larger zoom factors, where a smaller size leaves less to each pixel.">
+                        Finest tile
+                        <select id="index-finest">
+                            <option value="1">1 px</option>
+                            <option value="2">2 px</option>
+                            <option value="4">4 px</option>
+                            <option value="8">8 px</option>
+                            <option value="16">16 px</option>
+                        </select>
+                    </label>
+                    <label title="How much larger the tiles of each coarser grid are. A larger step means fewer grids and less memory, and tiles that get larger on screen before the next grid takes over.">
+                        Step
+                        <select id="index-ratio">
+                            <option value="2">2×</option>
+                            <option value="4">4×</option>
+                        </select>
+                    </label>
+                    <label title="The smallest size at which tiles are drawn, in screen pixels. Zooming out switches to the next coarser grid when tiles would get smaller.">
+                        On screen, at least
+                        <select id="index-pixels">
+                            <option value="2">2 px</option>
+                            <option value="3">3 px</option>
+                            <option value="4">4 px</option>
+                            <option value="6">6 px</option>
+                            <option value="8">8 px</option>
+                            <option value="16">16 px</option>
+                        </select>
+                    </label>
+                </div>
+            </section>
+
+            <section>
                 <h2>Benchmark</h2>
                 <p class="hint">
-                    Times a frame of three scenes at six zoom factors, both ways: the uploaded curves rasterized in the
-                    shader, and strips regenerated and uploaded for the frame. The canvas size is part of the result.
+                    Times a frame of three scenes at eight zoom factors, both ways: the uploaded curves rasterized in
+                    the shader, and strips regenerated and uploaded for the frame. The canvas size and the curve index
+                    are part of the result.
                 </p>
                 <button id="bench" type="button">Run benchmark</button>
             </section>

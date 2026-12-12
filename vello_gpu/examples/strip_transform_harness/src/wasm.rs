@@ -10,6 +10,7 @@
 
 use wasm_bindgen::prelude::*;
 
+use crate::curves::IndexOptions;
 use crate::scene::{self, DATA_WIDTH, DRAW_STRIDE, LEVEL_STRIDE, ReferenceSource, Scene};
 
 #[wasm_bindgen(start)]
@@ -60,6 +61,32 @@ impl Harness {
         self.scene
             .add_object(shape_id, x, y, bake_scale)
             .unwrap_or(0)
+    }
+
+    /// Sets the tile grids of the curve index and bakes all objects again. See `IndexOptions`.
+    /// Returns whether the options are valid; if not, nothing changes.
+    pub fn set_index_options(&mut self, finest_tile: f64, ratio: f64, tile_pixels: f64) -> bool {
+        let power_of_two = |v: f64| v.is_finite() && v > 0. && v.log2().fract() == 0.;
+        let valid = power_of_two(finest_tile)
+            && finest_tile >= 1.
+            && power_of_two(ratio)
+            && ratio > 1.
+            && tile_pixels.is_finite()
+            && tile_pixels >= 1.;
+        if valid {
+            self.scene.set_index_options(IndexOptions {
+                finest_tile,
+                ratio,
+                tile_pixels,
+            });
+        }
+        valid
+    }
+
+    /// `[finest_tile, ratio, tile_pixels]` of the curve index. See `IndexOptions`.
+    pub fn index_options(&self) -> Vec<f64> {
+        let options = self.scene.index_options();
+        vec![options.finest_tile, options.ratio, options.tile_pixels]
     }
 
     pub fn remove_object(&mut self, id: u32) {

@@ -262,6 +262,28 @@ function clearObjects() {
     requestRender();
 }
 
+const INDEX_INPUTS = ['index-finest', 'index-ratio', 'index-pixels'];
+
+/** Sets the tile grids of the curve index and bakes all objects again. Returns whether the values are valid. */
+function setIndexOptions(finestTile, ratio, tilePixels) {
+    const valid = harness.set_index_options(finestTile, ratio, tilePixels);
+    if (valid) {
+        refreshObjects();
+        requestRender();
+    }
+    // Shows what is in effect, which is the previous values if these were not valid.
+    const values = harness.index_options();
+    INDEX_INPUTS.forEach((id, i) => {
+        const select = $(id);
+        const value = String(values[i]);
+        if (![...select.options].some((option) => option.value === value)) {
+            select.add(new Option(`${value}${id === 'index-ratio' ? '×' : ' px'}`, value));
+        }
+        select.value = value;
+    });
+    return valid;
+}
+
 /** Replaces the scene by `saved`, a copy of `objects`. */
 function restoreObjects(saved) {
     harness.clear();
@@ -1034,6 +1056,9 @@ function bindControls() {
         requestRender();
     });
     onChange('animate', (input) => setAnimation(input.value));
+    for (const id of INDEX_INPUTS) {
+        onChange(id, () => setIndexOptions(...INDEX_INPUTS.map((input) => Number($(input).value))));
+    }
     for (const id of ['view-x', 'view-y', 'view-scale']) {
         onChange(id, () => {
             const value = (name) => Number($(name).value);
@@ -1144,6 +1169,11 @@ function automation() {
             return frame;
         },
         sweep: runSweep,
+        /**
+         * Sets the tile grids of the curve index and bakes all objects again. See `IndexOptions`
+         * in `src/curves.rs`. Returns whether the values are valid.
+         */
+        setIndex: setIndexOptions,
         /** Runs the benchmark and returns its results. `benchTables` formats them. */
         bench: runBench,
         benchTables,
@@ -1159,6 +1189,7 @@ async function main() {
     buildPalette();
     bindControls();
     bindInput();
+    setIndexOptions(...harness.index_options());
     refreshObjects();
     render();
     window.harness = automation();

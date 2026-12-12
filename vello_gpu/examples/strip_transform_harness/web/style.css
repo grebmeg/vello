@@ -470,6 +470,18 @@ td.bad {
     white-space: pre-wrap;
 }
 
+#index-options {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 6px 8px;
+    align-items: center;
+}
+
+#index-options label {
+    display: contents;
+    color: var(--muted);
+}
+
 #bench-dialog {
     width: min(1360px, 96vw);
 }

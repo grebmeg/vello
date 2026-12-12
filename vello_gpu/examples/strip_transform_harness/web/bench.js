@@ -145,6 +145,8 @@ export async function runBenchmark({ harness, renderer, palette, bakeScale, onPr
         tolerance: TOLERANCE,
         gpu: debug ? gl.getParameter(debug.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER),
         timerQueries: renderer.timer.available,
+        // `[finest_tile, ratio, tile_pixels]` of the curve index. See `IndexOptions`.
+        index: [...harness.index_options()],
         scenes: [],
     };
     const total = SCENES.length * BENCH_ZOOMS.length;

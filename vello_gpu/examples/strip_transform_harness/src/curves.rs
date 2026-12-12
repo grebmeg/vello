@@ -389,11 +389,13 @@ pub fn unpack_record(first: u32, second: u32) -> ([i16; 2], [i16; 2], u32) {
 /// more memory: more tiles, and for the same range of zoom factors, more levels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct IndexOptions {
-    /// The size of the tiles of the first level, in reference pixels. A power of two.
+    /// The size of the tiles of the first level, in reference pixels. A power of two, and at
+    /// least one: the tile coordinates of a quad take 16 bits.
     pub finest_tile: f64,
-    /// How much larger the tiles of a level are than those of the level before. A power of two.
+    /// How much larger the tiles of a level are than those of the level before. A power of two
+    /// larger than one.
     pub ratio: f64,
-    /// The smallest size at which tiles are drawn, in screen pixels.
+    /// The smallest size at which tiles are drawn, in screen pixels. At least one.
     pub tile_pixels: f64,
 }
 

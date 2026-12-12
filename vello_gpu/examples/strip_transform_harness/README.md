@@ -51,13 +51,19 @@ use a CLI that is not on `PATH`. The page needs WebGL2.
     closer to the true shape than either renderer.
 - **Cached / Reference / Split / Diff / Blink**: what the canvas shows. In split view, drag the
   divider. **Gain** multiplies the difference image.
+- **Cost** shows how many texels the cached renderer fetches for each pixel, summed over
+  overlapping paths. The status bar then also has the totals of the frame: fragments shaded,
+  and per fragment the curves visited, the line pieces integrated and the texels fetched.
 - **Quads** tints the quads of tiles with curves (computed per pixel) and fill quads (solid), and
   pauses the metrics.
 - The status bar shows the largest and mean channel difference between the two frames out of
-  255, what each renderer uploaded for the frame and in total, and the CPU time of regenerating
-  strips. The loupe in the corner magnifies both frames and their difference around the pointer.
+  255, the GPU time of each renderer, what each renderer uploaded for the frame and in total,
+  and the CPU time of regenerating strips. The loupe in the corner magnifies both frames and
+  their difference around the pointer.
+- **Curve index** sets the tile grids of the index. See [Tuning the index](#tuning-the-index).
 - **Run self-test** renders the scene under integer pans, fractional pans, moved objects and zooms
   from 1/50 to 40×, and tabulates the errors against each reference.
+- **Run benchmark** measures what a frame costs. See [Benchmark](#benchmark).
 
 `window.harness` drives the page from the console or from scripts, for example
 `harness.add('star', 300, 200)`, `harness.setView(0.5, 0, 2)`, `harness.frame()` and
@@ -95,6 +101,30 @@ they cover of the pixel. Zooming in therefore shows the curves, not the resoluti
 they were baked. The view picks the grid whose tiles are at least four screen pixels large.
 `src/model.rs` is the same code on the CPU, for the tests.
 
+### Tuning the index
+
+Three numbers describe the tile grids (`IndexOptions` in `src/curves.rs`): the tile size of the
+finest grid in reference pixels, the step between grids, and the smallest size in screen pixels
+at which tiles are drawn. The defaults are 4 px, 2× and 4 px, so tiles are 4 to 8 pixels large
+on screen until the view zooms in past the scale of the bake.
+
+The work of a frame grows faster than the tile size on screen: larger tiles have more curves
+each, and more pixels are in a tile with curves. Memory and the number of quads grow as tiles
+get smaller, about twofold per halving. In the benchmark's scenes, with the texels fetched per
+frame as the measure of work:
+
+| Finest tile, step, on screen | Memory          | Work                                           |
+| ---------------------------- | --------------- | ---------------------------------------------- |
+| 4 px, 2×, 4 px (default)     | 1×              | 1×                                             |
+| 2 px, 2×, 4 px               | 1.6× to 2.2×    | the same; 0.4× when zoomed in 2× or more       |
+| 1 px, 2×, 4 px               | 2.9× to 4.8×    | the same; 0.2× when zoomed in 4× or more       |
+| 4 px, 4×, 4 px               | 0.7× to 0.9×    | up to 4× between the zoom factors of two grids |
+| 8 px, 2×, 8 px               | 0.5× to 0.7×    | 2× to 3×                                       |
+
+The default of four pixels on screen is the height of Vello's strips. Smaller tiles fetch less,
+but GPUs shade pixels in blocks of two by two, so that quads this small cost more than their
+pixels. How much is for a GPU to tell; see [Benchmark](#benchmark).
+
 ### Strips and alphas
 
 The artifact also holds the path's sparse strips and their coverage as Vello GPU has them today,
@@ -112,6 +142,31 @@ search. The alpha strategies sample this coverage.
 _Exact_ means equal to rasterizing the same geometry at the new transform, up to one level of
 rounding per layer. The alpha strategies are only exact while screen pixels coincide with the
 pixels the coverage was baked for; they are here to show what resampling coverage looks like.
+
+### Benchmark
+
+**Run benchmark** times a frame of three scenes at eight zoom factors, at the size of the canvas:
+
+- _Strips_: generating the strips on the CPU, and uploading and drawing them. This is what
+  Vello GPU does today for every frame in which the transform changes.
+- _Curves_: drawing the uploaded curves. Nothing is uploaded.
+- _Alphas_: drawing the uploaded strips with the nearest strategy, for comparison.
+
+GPU times come from `EXT_disjoint_timer_query_webgl2` where the browser has it, and otherwise
+from the clock until a readback returns. The table also has what does not depend on the device:
+the bytes uploaded per frame, the quads drawn, the pixels shaded, and per shaded pixel the
+curves visited, the line pieces integrated and the texels fetched. **Copy as JSON** copies all
+of it.
+
+```sh
+node vello_gpu/examples/strip_transform_harness/tools/bench.mjs [--gpu] [--index 4,2,4] [--json FILE]
+```
+
+runs the same benchmark in headless Chrome against a served build. Without `--gpu`, Chrome
+renders with SwiftShader, on the CPU. Its times do not say what a GPU takes: it shades a
+fragment on the same CPU that generates the strips, skipping curves with a branch saves it
+little, and it takes longer to set up a small quad than to shade the quad's pixels. Use the
+counts to compare index settings, and the page on the device of interest for times.
 
 ### Limits
 
