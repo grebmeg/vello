@@ -70,51 +70,160 @@ const INPUT_NAMES: &[&str] = &[
 /// A bundled example script.
 #[derive(Clone, Copy, Debug)]
 pub struct Example {
-    /// The name shown in the examples menu.
+    /// A short identifier for links, such as `bar-chart`. Identifiers are unique across
+    /// [`EXAMPLES`] and [`GALLERY`].
+    pub id: &'static str,
+    /// The name shown in menus.
     pub name: &'static str,
+    /// One sentence about what the example shows.
+    pub description: &'static str,
     /// The script source.
     pub source: &'static str,
 }
 
-/// The bundled example scripts. The first one is shown when the playground opens.
+/// Examples that tour the API, one topic each. The first one is shown when the playground
+/// opens.
 ///
 /// The "Images" example draws the image with ID 0, which the web front end uploads at startup.
 pub const EXAMPLES: &[Example] = &[
     Example {
+        id: "hello",
         name: "Hello, Vello!",
+        description: "A first scene, with comments that explain how scripts work.",
         source: include_str!("../scripts/hello.rhai"),
     },
     Example {
+        id: "flower",
         name: "Animated flower",
+        description: "Petals drawn as Bézier paths with transforms, turning over time.",
         source: include_str!("../scripts/flower.rhai"),
     },
     Example {
+        id: "gradients",
         name: "Gradients",
+        description: "Linear, radial and sweep gradients with each extend mode.",
         source: include_str!("../scripts/gradients.rhai"),
     },
     Example {
+        id: "strokes",
         name: "Strokes and dashes",
+        description: "Stroke widths, caps, joins and dash patterns.",
         source: include_str!("../scripts/strokes.rhai"),
     },
     Example {
+        id: "paths",
         name: "Paths and SVG",
+        description: "Paths built point by point or parsed from SVG, and the two fill rules.",
         source: include_str!("../scripts/paths.rhai"),
     },
     Example {
+        id: "layers",
         name: "Clips, layers and blending",
+        description: "Clip layers, opacity layers and blend modes.",
         source: include_str!("../scripts/layers.rhai"),
     },
     Example {
+        id: "images",
         name: "Images",
+        description: "Uploaded images drawn at a point, scaled into a rectangle, or used as paint.",
         source: include_str!("../scripts/images.rhai"),
     },
     Example {
+        id: "filters",
         name: "Filters and shadows",
+        description: "Blurs and drop shadows from filter layers, and fast soft shadows.",
         source: include_str!("../scripts/filters.rhai"),
     },
     Example {
+        id: "mouse",
         name: "Mouse and noise",
+        description: "A field of strokes, turned by noise, that grow and brighten near the pointer.",
         source: include_str!("../scripts/interactive.rhai"),
+    },
+];
+
+/// Scenes of the kinds that 2D graphics is typically used for, such as charts, user
+/// interfaces, maps and generative art.
+///
+/// The "User interface" scene draws the image with ID 0.
+pub const GALLERY: &[Example] = &[
+    Example {
+        id: "bar-chart",
+        name: "Bar chart",
+        description: "Bars that grow in, gridlines, labels, and a tooltip on hover.",
+        source: include_str!("../scripts/gallery/bar_chart.rhai"),
+    },
+    Example {
+        id: "line-chart",
+        name: "Line chart",
+        description: "A smooth curve through data points, a gradient area, and a crosshair.",
+        source: include_str!("../scripts/gallery/line_chart.rhai"),
+    },
+    Example {
+        id: "donut-chart",
+        name: "Donut chart",
+        description: "Annular slices with a legend; the slice under the pointer moves out.",
+        source: include_str!("../scripts/gallery/donut_chart.rhai"),
+    },
+    Example {
+        id: "gauges",
+        name: "Dashboard gauges",
+        description: "Arc gauges with ticks, sweep gradients and needles.",
+        source: include_str!("../scripts/gallery/gauges.rhai"),
+    },
+    Example {
+        id: "clock",
+        name: "Analog clock",
+        description: "A clock face drawn around the origin, with hands that keep time.",
+        source: include_str!("../scripts/gallery/clock.rhai"),
+    },
+    Example {
+        id: "ui-kit",
+        name: "User interface",
+        description: "A card with buttons, a toggle, a slider, checkboxes and a progress bar.",
+        source: include_str!("../scripts/gallery/ui_kit.rhai"),
+    },
+    Example {
+        id: "spinners",
+        name: "Loading indicators",
+        description: "Six spinners and progress indicators driven by time.",
+        source: include_str!("../scripts/gallery/spinners.rhai"),
+    },
+    Example {
+        id: "icons",
+        name: "Icon set",
+        description: "Stroked icons from SVG path data on a 24-unit grid.",
+        source: include_str!("../scripts/gallery/icons.rhai"),
+    },
+    Example {
+        id: "map",
+        name: "Map with a route",
+        description: "Land, roads, a dashed route that moves, and pins with drop shadows.",
+        source: include_str!("../scripts/gallery/map.rhai"),
+    },
+    Example {
+        id: "node-graph",
+        name: "Node graph",
+        description: "Nodes joined by Bézier wires with dots flowing along them.",
+        source: include_str!("../scripts/gallery/flowchart.rhai"),
+    },
+    Example {
+        id: "truchet",
+        name: "Truchet tiles",
+        description: "Generative art from randomly turned tiles of quarter circles.",
+        source: include_str!("../scripts/gallery/truchet.rhai"),
+    },
+    Example {
+        id: "typography",
+        name: "Typography",
+        description: "A poster with gradient, outlined and clipped text.",
+        source: include_str!("../scripts/gallery/typography.rhai"),
+    },
+    Example {
+        id: "visualizer",
+        name: "Audio visualizer",
+        description: "Bars around a pulsing disc, and a waveform clipped to it.",
+        source: include_str!("../scripts/gallery/visualizer.rhai"),
     },
 ];
 

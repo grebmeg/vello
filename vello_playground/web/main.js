@@ -386,9 +386,15 @@ matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`).addEventListener('cha
 function setExamples(examples) {
   state.examples = examples;
   const select = $('examples');
+  const groups = { false: document.createElement('optgroup'), true: document.createElement('optgroup') };
+  groups.false.label = 'API tour';
+  groups.true.label = 'Gallery';
   for (const [i, example] of examples.entries()) {
-    select.add(new Option(example.name, String(i)));
+    const option = new Option(example.name, String(i));
+    option.title = example.description;
+    groups[example.gallery].append(option);
   }
+  select.append(groups.false, groups.true);
   if (!editor.value) {
     editor.value = examples[0].source;
     run();

@@ -8,7 +8,7 @@ use std::sync::Once;
 use js_sys::{Array, Object, Reflect};
 use wasm_bindgen::prelude::*;
 
-use crate::{EXAMPLES, FrameInputs, Playground, ScriptInputs};
+use crate::{EXAMPLES, FrameInputs, GALLERY, Playground, ScriptInputs};
 
 #[wasm_bindgen]
 extern "C" {
@@ -141,15 +141,20 @@ impl Default for WasmPlayground {
     }
 }
 
-/// Returns the bundled examples as an array of `{ name, source }` objects.
+/// Returns the bundled examples as an array of `{ id, name, description, source, gallery }`
+/// objects: the API tour first, then the gallery, in which `gallery` is `true`.
 #[wasm_bindgen]
 pub fn examples() -> Array {
-    EXAMPLES
-        .iter()
-        .map(|example| {
+    let tour = EXAMPLES.iter().map(|example| (example, false));
+    let gallery = GALLERY.iter().map(|example| (example, true));
+    tour.chain(gallery)
+        .map(|(example, in_gallery)| {
             let object = Object::new();
+            set(&object, "id", example.id);
             set(&object, "name", example.name);
+            set(&object, "description", example.description);
             set(&object, "source", example.source);
+            set(&object, "gallery", in_gallery);
             object
         })
         .collect()

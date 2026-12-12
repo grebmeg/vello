@@ -1,7 +1,7 @@
 // Copyright 2026 the Vello Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-use crate::{EXAMPLES, FrameInputs, Playground, ScriptError, ScriptInputs};
+use crate::{EXAMPLES, FrameInputs, GALLERY, Playground, ScriptError, ScriptInputs};
 
 const SIZE: u16 = 64;
 
@@ -34,18 +34,22 @@ fn error(script: &str) -> ScriptError {
 
 #[test]
 fn examples_run_and_draw() {
-    for example in EXAMPLES {
+    for example in EXAMPLES.iter().chain(GALLERY) {
         let mut playground = Playground::new();
         playground
             .add_image(0, 4, 3, [10, 200, 30, 255].repeat(12))
             .unwrap();
-        for (frame, time) in [(0, 0.0), (1, 1.7)] {
+        for (frame, time, size) in [
+            (0, 0.0, (640, 400)),
+            (1, 1.7, (640, 400)),
+            (2, 3.1, (320, 240)),
+        ] {
             let inputs = FrameInputs {
                 time,
                 frame,
                 mouse: (100.0, 80.0),
                 mouse_down: frame == 1,
-                ..FrameInputs::new(640, 400)
+                ..FrameInputs::new(size.0, size.1)
             };
             let info = playground
                 .run(example.source, &inputs)
@@ -66,6 +70,15 @@ fn examples_run_and_draw() {
             );
         }
     }
+}
+
+#[test]
+fn example_ids_are_unique() {
+    let mut ids: Vec<_> = EXAMPLES.iter().chain(GALLERY).map(|e| e.id).collect();
+    ids.sort_unstable();
+    let count = ids.len();
+    ids.dedup();
+    assert_eq!(ids.len(), count, "duplicate example IDs");
 }
 
 #[test]
