@@ -462,11 +462,7 @@ function listResources(resources, capital = false) {
   return capital ? text[0].toUpperCase() + text.slice(1) : text;
 }
 
-/**
- * Builds a link that reproduces the frame on screen, with the uploaded resources it uses. Images
- * that would make the link too long are compressed, and then resources are left out, which
- * `notes` explains.
- */
+/** Builds a link that reproduces the frame on screen, as {@link sceneLink} does. */
 async function shareLink() {
   const scene = { v: SCENE_VERSION, code: editor.value };
   const shown = state.shown;
@@ -481,6 +477,15 @@ async function shareLink() {
       paused: !state.playing,
     });
   }
+  return sceneLink(`${location.origin}${location.pathname}#scene=`, scene);
+}
+
+/**
+ * Builds a link that is `base` followed by `scene` and the uploaded resources that the code in
+ * the editor uses. Images that would make the link too long are compressed, and then resources
+ * are left out, which `notes` explains.
+ */
+async function sceneLink(base, scene) {
   // Until the code in the editor has drawn a frame, the resources it uses are unknown.
   const ids = state.usedResourcesSource === editor.value ? state.usedResources : state.resources.keys();
   let files = [...ids]
@@ -489,7 +494,6 @@ async function shareLink() {
     .filter((resource) => resource && !resource.bundled)
     .map((resource) => ({ kind: resource.kind, id: resource.id, name: resource.name, blob: resource.blob, resource }));
 
-  const base = `${location.origin}${location.pathname}#scene=`;
   let encoded = await encodeScene(scene, files);
   const fits = () => base.length + encoded.length <= MAX_LINK_LENGTH;
   const notes = [];
