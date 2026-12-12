@@ -100,7 +100,8 @@ const SWEEP_PASSES = [
         key: 'path',
         title:
             'Against the path, flattened and rasterized by Vello at the view transform, as Vello GPU does today. ' +
-            'The alphas were made this way, at the scale and position of the first rows.',
+            'The alphas were made this way, at the scale and position of the first rows. The shader flattens ' +
+            'curves differently, within the same tolerance, so the curves column differs along curved edges.',
         reference: 'path',
         columns: [CURVES, NEAREST, BILINEAR],
     },
