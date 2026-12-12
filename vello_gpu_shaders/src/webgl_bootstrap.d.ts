@@ -22,6 +22,6 @@ export type PrecompiledVelloShaders = { readonly [precompiledVelloShadersBrand]:
  * ignored. Returns `null` if WebGL2 is unavailable.
  */
 export declare function compileVelloShaders(
-  canvas: HTMLCanvasElement,
+  canvas: HTMLCanvasElement | OffscreenCanvas,
   contextAttributes?: WebGLContextAttributes,
 ): PrecompiledVelloShaders | null;
