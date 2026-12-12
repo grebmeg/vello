@@ -339,7 +339,7 @@ $('restart').addEventListener('click', () => {
 document.addEventListener('keydown', (e) => {
   const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement ||
     e.target instanceof HTMLSelectElement;
-  if (e.key === ' ' && !typing && !(e.target instanceof HTMLButtonElement)) {
+  if (e.key === ' ' && !typing && !(e.target instanceof HTMLButtonElement) && !embedDialog.open) {
     e.preventDefault();
     setPlaying(!state.playing);
   } else if (e.key === 'Escape' && !$('docs').hidden) {
@@ -537,6 +537,115 @@ $('share').addEventListener('click', async () => {
   } catch {
     toast(`Copy the link from the address bar (${details}).${note}`);
   }
+});
+
+// Embedding
+
+const EMBED_DELAY_MS = 300;
+const embedDialog = $('embed-dialog');
+let embedTimer = 0;
+
+/**
+ * Builds the address of `embed.html` for the code in the editor: a bundled example by its ID, and
+ * other code as a scene with the resources it uses, at the paused moment if time is paused.
+ */
+async function embedLink({ code, width }) {
+  const page = new URL(`embed.html${code ? '?code' : `?width=${width}`}`, location.href).href;
+  const example = state.examples.find((e) => e.source === editor.value);
+  if (example) {
+    return { url: `${page}#example=${encodeURIComponent(example.id)}`, example, files: [], notes: [] };
+  }
+  const scene = { v: SCENE_VERSION, code: editor.value };
+  if (!state.playing && state.shown) {
+    const { time, mouseX, mouseY, mouseDown } = state.shown;
+    Object.assign(scene, { time, paused: true, mouse: [mouseX, mouseY, mouseDown] });
+  }
+  return sceneLink(`${page}#scene=`, scene);
+}
+
+/**
+ * The HTML of an iframe that shows `url` at `width` CSS pixels or less. Without the code, the
+ * frame keeps its aspect ratio as it narrows, and the scene scales with it.
+ */
+function embedHtml(url, { code, width, height }) {
+  const size = code ? `height: ${height}px` : `aspect-ratio: ${width} / ${height}`;
+  const style = `display: block; width: 100%; max-width: ${width}px; ${size}; border: 0; border-radius: 8px`;
+  return `<iframe src="${escapeHtml(url)}" title="Vello Playground scene" loading="lazy" style="${style}"></iframe>`;
+}
+
+function embedOptions() {
+  const read = (input) => Math.round(Math.min(Number(input.max), Math.max(Number(input.min), Number(input.value) || 0)));
+  return { code: $('embed-code').checked, width: read($('embed-width')), height: read($('embed-height')) };
+}
+
+async function updateEmbed() {
+  clearTimeout(embedTimer);
+  const options = embedOptions();
+  const { url, example, files, notes } = await embedLink(options);
+  if (!embedDialog.open) return;
+  $('embed-snippet').value = embedHtml(url, options);
+  const size = url.length < 1024 ? `${url.length} characters` : `${Math.round(url.length / 1024)} KB`;
+  const what = example ? `Shows the bundled example “${example.name}”` : `A ${size} link`;
+  const resources = files.length ? `, with ${listResources(files)}` : '';
+  $('embed-note').textContent = [`${what}${resources}.`, ...notes].join(' ');
+  showEmbedPreview(url, options);
+}
+
+/** Shows the embed at its size, scaled down to fit the dialog. */
+function showEmbedPreview(url, { width, height }) {
+  const preview = $('embed-preview');
+  let frame = preview.querySelector('iframe');
+  if (!frame) {
+    frame = document.createElement('iframe');
+    frame.title = 'Preview of the embedded scene';
+    preview.append(document.createElement('div'));
+    preview.firstChild.append(frame);
+  }
+  const maxHeight = Math.max(160, window.innerHeight * 0.45);
+  const scale = Math.min(1, preview.clientWidth / width, maxHeight / height);
+  Object.assign(preview.firstChild.style, { width: `${width * scale}px`, height: `${height * scale}px` });
+  Object.assign(frame.style, { width: `${width}px`, height: `${height}px`, transform: `scale(${scale})` });
+  if (frame.src !== url) frame.src = url;
+}
+
+$('embed').addEventListener('click', () => {
+  const area = canvasArea.getBoundingClientRect();
+  const round = (value) => Math.round(value / 10) * 10;
+  if (!$('embed-width').value) $('embed-width').value = String(Math.min(1200, Math.max(320, round(area.width))));
+  if (!$('embed-height').value) $('embed-height').value = String(Math.min(900, Math.max(200, round(area.height))));
+  embedDialog.showModal();
+  updateEmbed();
+});
+for (const id of ['embed-code', 'embed-width', 'embed-height']) {
+  $(id).addEventListener('input', () => {
+    clearTimeout(embedTimer);
+    embedTimer = setTimeout(updateEmbed, EMBED_DELAY_MS);
+  });
+}
+embedDialog.addEventListener('click', (e) => {
+  const rect = embedDialog.getBoundingClientRect();
+  const outside = e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom;
+  // Keyboard clicks have no position.
+  if (outside && e.detail > 0) embedDialog.close();
+});
+embedDialog.addEventListener('close', () => {
+  clearTimeout(embedTimer);
+  $('embed-preview').replaceChildren();
+  $('embed-snippet').value = '';
+  $('embed-note').textContent = '';
+});
+$('embed-copy').addEventListener('click', async () => {
+  const button = $('embed-copy');
+  try {
+    await navigator.clipboard.writeText($('embed-snippet').value);
+    button.textContent = 'Copied';
+  } catch {
+    $('embed-snippet').select();
+    button.textContent = 'Press Ctrl+C to copy';
+  }
+  setTimeout(() => {
+    button.textContent = 'Copy HTML';
+  }, 2000);
 });
 
 /** Reads the scene from the link that opened the page, if there is one. */

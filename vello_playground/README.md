@@ -45,6 +45,12 @@ the canvas size and pixel ratio, the time, the frame number and the mouse. Every
 compressed into the URL fragment, so nothing is uploaded anywhere. Opening the link renders at the
 shared size until you click the size in the preview bar.
 
+Embed gives the HTML of an iframe that shows the scene on another page, such as docs or a blog
+post. The frame loads `embed.html`, which takes the same `#scene=` fragment as share links, or
+`#example=` and the ID of a bundled example. By default the scene fills the frame, with playback
+controls on hover. `?code` shows an editable example instead, and `?width=` draws the scene at that
+width and scales it to the frame, so a frame narrower than planned still shows the whole scene.
+
 ## Running locally
 
 The build needs the `wasm32-unknown-unknown` target and the `wasm-bindgen` CLI version from
@@ -82,5 +88,5 @@ cargo test -p vello_playground
 - `scripts/` holds the bundled examples: a tour of the API, and the gallery in `scripts/gallery/`.
 - `web/` is the front end, plain ES modules with no build step. Scripts run and render in a Web
   Worker (`worker.js`), which `renderer.js` replaces if it crashes or takes too long. The
-  playground is `index.html` and `main.js`; the guide and the gallery embed live scenes with
-  `scene.js`. The editor is `editor.js`, with completions and hover docs in `completion.js`.
+  playground is `index.html` and `main.js`; the guide, the gallery and `embed.html` show live
+  scenes with `scene.js`. The editor is `editor.js`, with completions and hover docs in `completion.js`.

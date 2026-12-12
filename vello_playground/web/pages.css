@@ -1,7 +1,7 @@
 /* Copyright 2026 the Vello Authors */
 /* SPDX-License-Identifier: Apache-2.0 OR MIT */
 
-/* The guide and the gallery: scrolling pages that build on style.css. */
+/* The guide, the gallery and embedded scenes: pages that build on style.css. */
 
 html:has(body.page),
 body.page {
@@ -319,5 +319,134 @@ body.page {
 
   .page-link {
     display: none;
+  }
+}
+
+/* Embedded scenes fill their frame, which the page that embeds them sizes. */
+
+.embed-root {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.embed-message {
+  margin: auto;
+  padding: 24px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.embed-view canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+
+.embed-view canvas.stale {
+  opacity: 0.4;
+}
+
+.embed-error {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  left: 10px;
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid rgb(255 107 122 / 0.4);
+  border-radius: 8px;
+  background: rgb(40 16 24 / 0.92);
+  color: var(--danger);
+  font: 12px/1.5 var(--mono);
+  white-space: pre-wrap;
+}
+
+.embed-bar {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  left: 10px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s;
+}
+
+.embed-view:hover .embed-bar,
+.embed-bar:focus-within {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none) {
+  .embed-bar {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+.embed-bar button,
+.embed-bar .button {
+  border-color: rgb(255 255 255 / 0.12);
+  background: rgb(21 24 32 / 0.85);
+  backdrop-filter: blur(6px);
+  text-decoration: none;
+}
+
+.embed-play .icon-play,
+.embed-play.paused .icon-pause {
+  display: none;
+}
+
+.embed-play.paused .icon-play {
+  display: block;
+}
+
+/* With `?code`, the editor scrolls within the frame instead of growing with the code. */
+.embed-example.live {
+  display: grid;
+  flex: 1;
+  grid-template-rows: minmax(0, 1fr) auto auto;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+}
+
+.embed-example .live-code {
+  min-height: 0;
+}
+
+.embed-example .live-console {
+  max-height: 30vh;
+}
+
+@media (min-width: 560px) {
+  .embed-example.live {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-areas:
+      "code view"
+      "console console"
+      "bar bar";
+  }
+
+  .embed-example .live-view {
+    border-bottom: 0;
+    border-left: 1px solid var(--border);
+  }
+
+  .embed-example .live-hint {
+    display: inline;
+  }
+}
+
+@media (max-width: 559px) {
+  .embed-example.live {
+    grid-template-rows: minmax(160px, 1fr) minmax(0, 1fr) auto auto;
   }
 }
