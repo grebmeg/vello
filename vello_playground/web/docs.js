@@ -153,7 +153,7 @@ ctx.pop_layer();`,
   },
   {
     title: 'Images',
-    text: `Every image has the ID shown in the Images panel. Image 0 is a bundled photo; upload,
+    text: `Every image has the ID shown in the Resources panel. Image 0 is a bundled photo; upload,
       drop or paste images to add more. <code>draw_image</code> takes an <code>Image</code> or
       just its ID, and a position or a <code>Rect</code> to stretch it into.`,
     code: `let image = Image::new(0);

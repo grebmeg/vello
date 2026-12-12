@@ -1,7 +1,7 @@
 // Copyright 2026 the Vello Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-// Rust syntax highlighting for the editor, the docs, and the snippets in the images panel.
+// Rust syntax highlighting for the editor, the docs, and the snippets in the resources panel.
 
 const KEYWORDS = new Set([
   'as', 'break', 'const', 'continue', 'crate', 'do', 'else', 'enum', 'extern', 'false', 'fn',

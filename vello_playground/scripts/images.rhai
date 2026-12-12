@@ -1,4 +1,4 @@
-// Images. Every image in the Images panel has an ID; `Image::new(id)` turns
+// Images. Every image in the Resources panel has an ID; `Image::new(id)` turns
 // it into a paint, and `ctx.draw_image(image, at)` draws it at a point or
 // scaled into a Rect. Upload your own images and use their IDs here.
 

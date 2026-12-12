@@ -63,16 +63,17 @@ impl WasmPlayground {
             .map_err(|e| JsError::new(&e))
     }
 
-    /// Removes the image with the given ID, if there is one.
-    pub fn remove_image(&mut self, id: u32) {
-        self.inner.remove_image(i64::from(id));
+    /// Removes the resource with the given ID, if there is one.
+    pub fn remove_resource(&mut self, id: u32) {
+        self.inner.remove_resource(i64::from(id));
     }
 
     /// Runs `source` for one frame and returns an object describing the result.
     ///
-    /// On success, the object has `ok: true`, `draw_calls`, `output`, `warnings` and `images`. On failure,
-    /// it has `ok: false`, `message`, `hint`, `line`, `column` and `output`; the missing values
-    /// are `undefined`. Both also have `animated` and `interactive`; see [`ScriptInputs`].
+    /// On success, the object has `ok: true`, `draw_calls`, `output`, `warnings` and
+    /// `resources`. On failure, it has `ok: false`, `message`, `hint`, `line`, `column` and
+    /// `output`; the missing values are `undefined`. Both also have `animated` and
+    /// `interactive`; see [`ScriptInputs`].
     #[expect(
         clippy::too_many_arguments,
         reason = "plain numbers are cheapest to pass from JavaScript"
@@ -106,12 +107,12 @@ impl WasmPlayground {
                 set(&result, "draw_calls", info.draw_calls as f64);
                 set(&result, "output", strings(&info.output));
                 set(&result, "warnings", strings(&info.warnings));
-                let images: Array = info
-                    .images
+                let resources: Array = info
+                    .resources
                     .iter()
                     .map(|&id| JsValue::from(id as f64))
                     .collect();
-                set(&result, "images", images);
+                set(&result, "resources", resources);
             }
             Err(e) => {
                 set(&result, "ok", false);

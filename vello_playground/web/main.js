@@ -1,7 +1,7 @@
 // Copyright 2026 the Vello Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-// The playground page: the editor, the frame loop, uploaded images, the docs drawer, and
+// The playground page: the editor, the frame loop, uploaded resources, the docs drawer, and
 // sharing.
 
 import { DOCS } from './docs.js';
@@ -39,19 +39,19 @@ const state = {
   pointer: { x: 0, y: 0, down: false },
   inputs: { animated: false, interactive: false },
   error: null,
-  /** Frames wait for the stored images, so that scripts using them don't fail at first. */
-  imagesLoaded: false,
+  /** Frames wait for the stored resources, so that scripts using them don't fail at first. */
+  resourcesLoaded: false,
   /** @type {Map<number, {id, name, width, height, rgba: Uint8ClampedArray, blob, url, bundled}>} */
-  images: new Map(),
-  nextImageId: 1,
+  resources: new Map(),
+  nextResourceId: 1,
   fps: 0,
   lastFrameAt: 0,
   consoleKey: '',
   /** The inputs of the frame on screen, which share links reproduce. */
   shown: null,
-  /** The IDs of the uploaded images that frames of `usedImagesSource` have drawn. */
-  usedImages: new Set(),
-  usedImagesSource: '',
+  /** The IDs of the uploaded resources that frames of `usedResourcesSource` have used. */
+  usedResources: new Set(),
+  usedResourcesSource: '',
   /** A render size from a shared link, used instead of the preview's size until it is cleared. */
   fixedSize: null,
 };
@@ -117,7 +117,7 @@ function startRenderer() {
       state.crashedSource = state.runSource;
       showError({ message, crash: true });
     },
-    onImageError: (id, message) => toast(`Image ${id} could not be added: ${message}`),
+    onResourceError: (id, message) => toast(`Image ${id} could not be added: ${message}`),
   });
 }
 
@@ -141,7 +141,7 @@ function canvasSize() {
 function tick() {
   requestAnimationFrame(tick);
   $('clock').textContent = `${time().toFixed(2)} s`;
-  if (!renderer.ready || !state.imagesLoaded || state.inFlight) return;
+  if (!renderer.ready || !state.resourcesLoaded || state.inFlight) return;
   if (state.runSource === state.crashedSource) return;
   const animating = state.playing && state.inputs.animated && !state.error;
   if (!state.needsFrame && !animating) return;
@@ -178,11 +178,11 @@ function onFrame(inputs, { result, pixels, width, height, scriptMs, renderMs }) 
   if (result.ok) {
     state.frame += 1;
     state.shown = inputs;
-    if (state.usedImagesSource !== inputs.source) {
-      state.usedImagesSource = inputs.source;
-      state.usedImages.clear();
+    if (state.usedResourcesSource !== inputs.source) {
+      state.usedResourcesSource = inputs.source;
+      state.usedResources.clear();
     }
-    for (const id of result.images) state.usedImages.add(id);
+    for (const id of result.resources) state.usedResources.add(id);
     if (canvas.width !== width || canvas.height !== height) {
       canvas.width = width;
       canvas.height = height;
@@ -466,10 +466,10 @@ async function shareLink() {
     });
   }
   // Until the code in the editor has drawn a frame, the images it uses are unknown.
-  const ids = state.usedImagesSource === editor.value ? state.usedImages : state.images.keys();
+  const ids = state.usedResourcesSource === editor.value ? state.usedResources : state.resources.keys();
   let files = [...ids]
     .sort((a, b) => a - b)
-    .map((id) => state.images.get(id))
+    .map((id) => state.resources.get(id))
     .filter((image) => image && !image.bundled)
     .map((image) => ({ id: image.id, name: image.name, blob: image.blob, image }));
 
@@ -562,9 +562,9 @@ async function sameBytes(a, b) {
 async function addSharedImages(images) {
   const moved = [];
   const failed = [];
-  for (const image of images) state.nextImageId = Math.max(state.nextImageId, image.id + 1);
+  for (const image of images) state.nextResourceId = Math.max(state.nextResourceId, image.id + 1);
   for (const { id, name, blob } of images) {
-    const existing = state.images.get(id);
+    const existing = state.resources.get(id);
     if (existing && (await sameBytes(existing.blob, blob))) continue;
     let decoded;
     try {
@@ -574,14 +574,14 @@ async function addSharedImages(images) {
       continue;
     }
     if (existing) {
-      const newId = state.nextImageId++;
-      state.images.delete(id);
+      const newId = state.nextResourceId++;
+      state.resources.delete(id);
       addImage({ ...existing, id: newId });
-      imageDb.put({ id: newId, name: existing.name, blob: existing.blob });
+      resourceDb.put({ id: newId, name: existing.name, blob: existing.blob });
       moved.push([id, newId]);
     }
     addImage({ id, name, ...decoded, blob, url: URL.createObjectURL(blob), bundled: false });
-    imageDb.put({ id, name, blob });
+    resourceDb.put({ id, name, blob });
   }
   return { moved, failed };
 }
@@ -596,14 +596,14 @@ window.addEventListener('hashchange', async () => {
   const scene = await sharedScene();
   if (!scene) return;
   const link = location.href;
-  state.imagesLoaded = false;
+  state.resourcesLoaded = false;
   replaceSource(scene.code);
   history.replaceState(null, '', link);
   applySharedInputs(scene);
   try {
     toast(describeSharedScene(scene, await addSharedImages(scene.images)));
   } finally {
-    state.imagesLoaded = true;
+    state.resourcesLoaded = true;
   }
 });
 
@@ -619,9 +619,9 @@ function describeSharedScene(scene, { moved, failed }) {
   return message;
 }
 
-// Images
+// Resources
 
-const imageDb = {
+const resourceDb = {
   db: null,
   async open() {
     if (!('indexedDB' in window)) return;
@@ -652,42 +652,42 @@ const imageDb = {
 };
 
 function addImage(image) {
-  state.images.set(image.id, image);
-  state.nextImageId = Math.max(state.nextImageId, image.id + 1);
+  state.resources.set(image.id, image);
+  state.nextResourceId = Math.max(state.nextResourceId, image.id + 1);
   renderer.setImage(image);
-  renderImages();
+  renderResources();
   state.needsFrame = true;
 }
 
-async function uploadImages(files) {
+async function uploadResources(files) {
   const added = [];
   for (const file of files) {
     if (!file.type.startsWith('image/')) continue;
     try {
       const decoded = await decodeImage(file);
-      const id = state.nextImageId++;
+      const id = state.nextResourceId++;
       const name = file.name || `pasted-image-${id}.png`;
       addImage({ id, name, ...decoded, blob: file, url: URL.createObjectURL(file), bundled: false });
-      imageDb.put({ id, name, blob: file });
+      resourceDb.put({ id, name, blob: file });
       added.push(decoded.scaled ? `${id} (scaled to ${decoded.width}×${decoded.height})` : String(id));
     } catch (error) {
       toast(`${file.name || 'The image'} could not be read: ${error.message ?? error}`);
     }
   }
   if (added.length) {
-    selectTab('images');
+    selectTab('resources');
     toast(`Added image${added.length > 1 ? 's' : ''} with ID ${added.join(', ')}. Use it with Image::new(${added[0].split(' ')[0]}).`);
   }
 }
 
-function removeImage(id) {
-  const image = state.images.get(id);
+function removeResource(id) {
+  const image = state.resources.get(id);
   if (!image || image.bundled) return;
-  state.images.delete(id);
+  state.resources.delete(id);
   URL.revokeObjectURL(image.url);
-  imageDb.delete(id);
-  renderer.removeImage(id);
-  renderImages();
+  resourceDb.delete(id);
+  renderer.removeResource(id);
+  renderResources();
   state.needsFrame = true;
 }
 
@@ -695,23 +695,23 @@ function imageSnippet(image) {
   return `ctx.draw_image(Image::new(${image.id}), (0.0, 0.0));`;
 }
 
-function renderImages() {
-  const list = $('image-list');
+function renderResources() {
+  const list = $('resource-list');
   list.replaceChildren();
-  for (const image of [...state.images.values()].sort((a, b) => a.id - b.id)) {
+  for (const image of [...state.resources.values()].sort((a, b) => a.id - b.id)) {
     const card = document.createElement('div');
-    card.className = 'image-card';
+    card.className = 'resource-card';
     const thumb = document.createElement('img');
     thumb.src = image.url;
     thumb.alt = image.name;
     const title = document.createElement('div');
-    title.className = 'image-title';
-    title.innerHTML = `<span class="image-id" title="Image ID">ID ${image.id}</span>
-      <span class="image-name"></span>
-      <span class="image-size">${image.width}×${image.height}</span>`;
-    title.querySelector('.image-name').textContent = image.bundled ? `${image.name} (bundled)` : image.name;
+    title.className = 'resource-title';
+    title.innerHTML = `<span class="resource-id" title="Resource ID">ID ${image.id}</span>
+      <span class="resource-name"></span>
+      <span class="resource-size">${image.width}×${image.height}</span>`;
+    title.querySelector('.resource-name').textContent = image.bundled ? `${image.name} (bundled)` : image.name;
     const actions = document.createElement('div');
-    actions.className = 'image-actions';
+    actions.className = 'resource-actions';
     const button = (label, onClick, help) => {
       const b = document.createElement('button');
       b.textContent = label;
@@ -721,16 +721,16 @@ function renderImages() {
     };
     button('Insert', () => editor.insert(imageSnippet(image)), 'Insert this snippet at the cursor');
     button('Copy ID', () => copy(`Image::new(${image.id})`), `Copy Image::new(${image.id})`);
-    if (!image.bundled) button('Remove', () => removeImage(image.id), 'Remove this image');
+    if (!image.bundled) button('Remove', () => removeResource(image.id), 'Remove this image');
     card.append(thumb, title, codeBlock(imageSnippet(image)), actions);
     list.append(card);
   }
-  const badge = $('images-badge');
-  badge.hidden = state.images.size === 0;
-  badge.textContent = String(state.images.size);
+  const badge = $('resources-badge');
+  badge.hidden = state.resources.size === 0;
+  badge.textContent = String(state.resources.size);
 }
 
-async function loadImages() {
+async function loadResources() {
   try {
     const response = await fetch(BUNDLED_IMAGE.url);
     const blob = await response.blob();
@@ -738,8 +738,8 @@ async function loadImages() {
   } catch (error) {
     console.warn('the bundled image could not be loaded', error);
   }
-  await imageDb.open();
-  for (const record of (await imageDb.all()) ?? []) {
+  await resourceDb.open();
+  for (const record of (await resourceDb.all()) ?? []) {
     try {
       addImage({
         id: record.id,
@@ -750,13 +750,13 @@ async function loadImages() {
         bundled: false,
       });
     } catch {
-      imageDb.delete(record.id);
+      resourceDb.delete(record.id);
     }
   }
 }
 
 $('upload').addEventListener('change', (e) => {
-  uploadImages([...e.target.files]);
+  uploadResources([...e.target.files]);
   e.target.value = '';
 });
 
@@ -780,25 +780,25 @@ window.addEventListener('drop', (e) => {
   e.preventDefault();
   dragDepth = 0;
   $('drop-hint').hidden = true;
-  uploadImages([...e.dataTransfer.files]);
+  uploadResources([...e.dataTransfer.files]);
 });
 window.addEventListener('paste', (e) => {
   const files = [...(e.clipboardData?.files ?? [])].filter((f) => f.type.startsWith('image/'));
   if (files.length === 0) return;
   e.preventDefault();
-  uploadImages(files);
+  uploadResources(files);
 });
 
 // Tabs
 
 function selectTab(name) {
-  for (const tab of ['console', 'images']) {
+  for (const tab of ['console', 'resources']) {
     $(`tab-${tab}`).setAttribute('aria-selected', String(tab === name));
     $(tab).hidden = tab !== name;
   }
 }
 $('tab-console').addEventListener('click', () => selectTab('console'));
-$('tab-images').addEventListener('click', () => selectTab('images'));
+$('tab-resources').addEventListener('click', () => selectTab('resources'));
 
 // Docs
 
@@ -918,7 +918,7 @@ async function copy(text) {
 // Start
 
 buildDocs();
-renderImages();
+renderResources();
 const shared = await sharedScene();
 const initial = shared?.code ?? localStorage.getItem(SOURCE_KEY) ?? '';
 if (initial) {
@@ -928,12 +928,12 @@ if (initial) {
 if (shared) applySharedInputs(shared);
 startRenderer();
 requestAnimationFrame(tick);
-loadImages()
+loadResources()
   .then(async () => {
     if (shared) toast(describeSharedScene(shared, await addSharedImages(shared.images)));
   })
   .finally(() => {
-    state.imagesLoaded = true;
+    state.resourcesLoaded = true;
   });
 
 // Exposed for automated tests of the page.
@@ -945,6 +945,6 @@ window.velloPlayground = {
   },
   run,
   replaceSource,
-  uploadImages,
+  uploadResources,
   selectTab,
 };

@@ -164,7 +164,7 @@ fn draws_uploaded_images() {
 }
 
 #[test]
-fn reports_the_images_each_frame_uses() {
+fn reports_the_resources_each_frame_uses() {
     let mut playground = Playground::new();
     for id in [1, 2, 5] {
         playground
@@ -177,14 +177,14 @@ fn reports_the_images_each_frame_uses() {
             frame,
             ..FrameInputs::new(SIZE, SIZE)
         };
-        playground.run(script, &inputs).unwrap().images
+        playground.run(script, &inputs).unwrap().resources
     };
     assert_eq!(used(&mut playground, 0), [1, 5]);
     assert_eq!(used(&mut playground, 1), [2, 5]);
     assert!(
         run("ctx.fill_rect(&Rect::new(0.0, 0.0, 1.0, 1.0));")
             .unwrap()
-            .images
+            .resources
             .is_empty()
     );
 }

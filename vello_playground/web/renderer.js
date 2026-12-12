@@ -3,7 +3,7 @@
 
 // Runs scenes in a worker (see worker.js), one frame at a time, and decodes images for it. The
 // worker is replaced when it crashes or a frame takes too long, and the replacement gets the
-// same images.
+// same resources.
 
 /** A frame that takes longer than this is assumed to be stuck, and the worker is replaced. */
 export const WATCHDOG_MS = 8000;
@@ -17,13 +17,13 @@ export class RendererCrash extends Error {}
 export class Renderer {
   /**
    * @param {object} callbacks - `onReady(examples)` each time a worker has loaded,
-   *   `onCrash(message)` when a worker is replaced, and `onImageError(id, message)` when an image
-   *   can't be added.
+   *   `onCrash(message)` when a worker is replaced, and `onResourceError(id, message)` when a
+   *   resource can't be added.
    */
-  constructor({ onReady = () => {}, onCrash = () => {}, onImageError = () => {} } = {}) {
-    this.callbacks = { onReady, onCrash, onImageError };
+  constructor({ onReady = () => {}, onCrash = () => {}, onResourceError = () => {} } = {}) {
+    this.callbacks = { onReady, onCrash, onResourceError };
     /** @type {Map<number, {id, width, height, rgba: Uint8ClampedArray}>} */
-    this.images = new Map();
+    this.resources = new Map();
     this.queue = [];
     this.inFlight = null;
     this.seq = 0;
@@ -52,13 +52,13 @@ export class Renderer {
 
   /** Adds or replaces an image; `rgba` holds unpremultiplied RGBA8 pixels. */
   setImage(image) {
-    this.images.set(image.id, image);
+    this.resources.set(image.id, image);
     this.sendImage(image);
   }
 
-  removeImage(id) {
-    this.images.delete(id);
-    if (this.workerReady) this.worker.postMessage({ type: 'removeImage', id });
+  removeResource(id) {
+    this.resources.delete(id);
+    if (this.workerReady) this.worker.postMessage({ type: 'removeResource', id });
   }
 
   start() {
@@ -90,12 +90,12 @@ export class Renderer {
       case 'ready':
         this.workerReady = true;
         this.examples = message.examples;
-        for (const image of this.images.values()) this.sendImage(image);
+        for (const image of this.resources.values()) this.sendImage(image);
         this.callbacks.onReady(message.examples);
         this.pump();
         break;
       case 'image':
-        if (message.error) this.callbacks.onImageError(message.id, message.error);
+        if (message.error) this.callbacks.onResourceError(message.id, message.error);
         break;
       case 'frame':
         this.onFrame(message);

@@ -528,7 +528,7 @@ button.chip::after {
   font-size: 14px;
 }
 
-/* Console and images */
+/* Console and resources */
 
 .panel {
   display: flex;
@@ -625,24 +625,24 @@ button.chip::after {
   cursor: pointer;
 }
 
-.images {
+.resources {
   padding: 10px 12px;
 }
 
-.images-bar {
+.resources-bar {
   display: flex;
   align-items: center;
   gap: 12px;
   margin-bottom: 10px;
 }
 
-.image-list {
+.resource-list {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 400px), 1fr));
   gap: 10px;
 }
 
-.image-card {
+.resource-card {
   display: grid;
   grid-template-columns: 72px 1fr;
   gap: 4px 12px;
@@ -652,7 +652,7 @@ button.chip::after {
   background: var(--surface-2);
 }
 
-.image-card img {
+.resource-card img {
   grid-row: span 3;
   width: 72px;
   height: 72px;
@@ -661,14 +661,14 @@ button.chip::after {
   background: #0a0b0f;
 }
 
-.image-title {
+.resource-title {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
 }
 
-.image-id {
+.resource-id {
   padding: 1px 8px;
   border-radius: 6px;
   background: linear-gradient(135deg, var(--accent), var(--accent-2));
@@ -677,30 +677,30 @@ button.chip::after {
   flex: none;
 }
 
-.image-name {
+.resource-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.image-size {
+.resource-size {
   color: var(--muted);
   font-size: 12px;
   flex: none;
 }
 
-.image-card .snippet {
+.resource-card .snippet {
   margin: 0;
   padding: 4px 8px;
   font-size: 11.5px;
 }
 
-.image-actions {
+.resource-actions {
   display: flex;
   gap: 6px;
 }
 
-.image-actions button {
+.resource-actions button {
   height: 24px;
   padding: 0 8px;
   font-size: 12px;

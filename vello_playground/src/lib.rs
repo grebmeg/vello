@@ -48,7 +48,7 @@ use vello_cpu::kurbo::Point;
 use vello_cpu::peniko::ImageAlphaType;
 use vello_cpu::{ImageSource, PixelMetadata, Pixmap};
 
-use crate::api::{ImageEntry, Images, Output};
+use crate::api::{ImageEntry, Output, Resources};
 use crate::canvas::{Canvas, Ctx};
 use crate::rustish::NAMESPACE_SEPARATOR;
 
@@ -270,8 +270,8 @@ pub struct FrameInfo {
     pub output: Vec<String>,
     /// Problems that did not stop the script, such as layers that were never popped.
     pub warnings: Vec<String>,
-    /// The IDs of the uploaded images that the script looked up, in increasing order.
-    pub images: Vec<i64>,
+    /// The IDs of the uploaded resources that the script looked up, in increasing order.
+    pub resources: Vec<i64>,
 }
 
 /// An error that stopped a script from compiling or running.
@@ -337,7 +337,7 @@ struct Compiled {
 pub struct Playground {
     engine: Engine,
     canvas: Rc<RefCell<Canvas>>,
-    images: Images,
+    resources: Resources,
     output: Output,
     compiled: Option<Compiled>,
     pixmap: Pixmap,
@@ -348,7 +348,7 @@ impl std::fmt::Debug for Playground {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Playground")
             .field("canvas", &self.canvas)
-            .field("images", &self.image_ids())
+            .field("resources", &self.resource_ids())
             .finish_non_exhaustive()
     }
 }
@@ -360,9 +360,9 @@ impl Default for Playground {
 }
 
 impl Playground {
-    /// Creates a playground with no images.
+    /// Creates a playground with no resources.
     pub fn new() -> Self {
-        let images = Images::default();
+        let resources = Resources::default();
         let output = Output::default();
         let mut engine = Engine::new();
         engine.set_max_operations(MAX_OPERATIONS);
@@ -378,12 +378,12 @@ impl Playground {
         engine.on_print(move |s| api::push_output(&print_output, s.to_owned()));
         let debug_output = output.clone();
         engine.on_debug(move |s, _, _| api::push_output(&debug_output, s.to_owned()));
-        api::register(&mut engine, &images, &output);
+        api::register(&mut engine, &resources, &output);
 
         Self {
             engine,
             canvas: Rc::new(RefCell::new(Canvas::new())),
-            images,
+            resources,
             output,
             compiled: None,
             pixmap: Pixmap::new(1, 1),
@@ -391,8 +391,8 @@ impl Playground {
         }
     }
 
-    /// Adds an image that scripts can draw with `Image::new(id)`, replacing any image with the
-    /// same ID.
+    /// Adds an image that scripts can draw with `Image::new(id)`, replacing any resource with
+    /// the same ID.
     ///
     /// `rgba` holds `width * height` pixels of 8-bit RGBA with straight (not premultiplied)
     /// alpha, row by row.
@@ -419,7 +419,7 @@ impl Playground {
             height,
             PixelMetadata::new(ImageAlphaType::Alpha, true),
         );
-        self.images.borrow_mut().entries.insert(
+        self.resources.borrow_mut().entries.insert(
             id,
             ImageEntry {
                 source: ImageSource::Pixmap(Arc::new(pixmap)),
@@ -430,14 +430,14 @@ impl Playground {
         Ok(())
     }
 
-    /// Removes the image with ID `id`, returning whether there was one.
-    pub fn remove_image(&mut self, id: i64) -> bool {
-        self.images.borrow_mut().entries.remove(&id).is_some()
+    /// Removes the resource with ID `id`, returning whether there was one.
+    pub fn remove_resource(&mut self, id: i64) -> bool {
+        self.resources.borrow_mut().entries.remove(&id).is_some()
     }
 
-    /// Returns the IDs of the images that scripts can draw, in increasing order.
-    pub fn image_ids(&self) -> Vec<i64> {
-        let mut ids: Vec<_> = self.images.borrow().entries.keys().copied().collect();
+    /// Returns the IDs of the resources that scripts can use, in increasing order.
+    pub fn resource_ids(&self) -> Vec<i64> {
+        let mut ids: Vec<_> = self.resources.borrow().entries.keys().copied().collect();
         ids.sort_unstable();
         ids
     }
@@ -448,7 +448,7 @@ impl Playground {
     /// incomplete; call [`render`](Self::render) only after a successful run.
     pub fn run(&mut self, source: &str, inputs: &FrameInputs) -> Result<FrameInfo, ScriptError> {
         self.output.borrow_mut().clear();
-        self.images.borrow_mut().used.clear();
+        self.resources.borrow_mut().used.clear();
         let ast = match &self.compiled {
             Some(compiled) if compiled.source == source => &compiled.ast,
             _ => {
@@ -486,7 +486,7 @@ impl Playground {
             draw_calls: canvas.draw_calls,
             output,
             warnings: canvas.warnings.clone(),
-            images: self.images.borrow().used.iter().copied().collect(),
+            resources: self.resources.borrow().used.iter().copied().collect(),
         })
     }
 

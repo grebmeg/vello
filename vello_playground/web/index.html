@@ -112,16 +112,16 @@
           <button role="tab" id="tab-console" aria-controls="console" aria-selected="true">
             Console <span class="badge" id="console-badge" hidden></span>
           </button>
-          <button role="tab" id="tab-images" aria-controls="images" aria-selected="false">
-            Images <span class="badge" id="images-badge" hidden></span>
+          <button role="tab" id="tab-resources" aria-controls="resources" aria-selected="false">
+            Resources <span class="badge" id="resources-badge" hidden></span>
           </button>
         </div>
         <div class="tab-panel console" id="console" role="tabpanel" aria-labelledby="tab-console">
           <div class="console-empty" id="console-empty">Output from <code>println!</code> and errors appear here.</div>
           <div id="console-lines"></div>
         </div>
-        <div class="tab-panel images" id="images" role="tabpanel" aria-labelledby="tab-images" hidden>
-          <div class="images-bar">
+        <div class="tab-panel resources" id="resources" role="tabpanel" aria-labelledby="tab-resources" hidden>
+          <div class="resources-bar">
             <label class="button primary">
               <input type="file" id="upload" accept="image/*" multiple hidden>
               <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V5M4.5 8.5 8 5l3.5 3.5M3 2.5h10" /></svg>
@@ -130,7 +130,7 @@
             <span class="muted">or drop or paste them anywhere. Uploads stay in this browser, and shared
               links include the ones the scene draws.</span>
           </div>
-          <div class="image-list" id="image-list"></div>
+          <div class="resource-list" id="resource-list"></div>
         </div>
       </div>
     </section>

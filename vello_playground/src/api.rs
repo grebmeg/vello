@@ -42,14 +42,14 @@ pub(crate) struct ImageEntry {
     pub(crate) height: u16,
 }
 
-/// The uploaded images, and the IDs that scripts have looked up since `used` was last cleared.
+/// The uploaded resources, and the IDs that scripts have looked up since `used` was last cleared.
 #[derive(Debug, Default)]
-pub(crate) struct ImageStore {
+pub(crate) struct ResourceStore {
     pub(crate) entries: HashMap<i64, ImageEntry>,
     pub(crate) used: BTreeSet<i64>,
 }
 
-pub(crate) type Images = Rc<RefCell<ImageStore>>;
+pub(crate) type Resources = Rc<RefCell<ResourceStore>>;
 
 /// Lines printed by the script during the current frame.
 pub(crate) type Output = Rc<RefCell<Vec<String>>>;
@@ -87,12 +87,12 @@ const CSS_COLORS: &str = "ALICE_BLUE ANTIQUE_WHITE AQUA AQUAMARINE AZURE BEIGE B
     STEEL_BLUE TAN TEAL THISTLE TOMATO TRANSPARENT TURQUOISE VIOLET WHEAT WHITE WHITE_SMOKE \
     YELLOW YELLOW_GREEN";
 
-pub(crate) fn register(engine: &mut Engine, images: &Images, output: &Output) {
+pub(crate) fn register(engine: &mut Engine, resources: &Resources, output: &Output) {
     register_types(engine);
     register_geometry(engine);
-    register_paints(engine, images);
+    register_paints(engine, resources);
     register_render_context(engine);
-    register_draw_image(engine, images);
+    register_draw_image(engine, resources);
     register_math(engine);
     register_output(engine, output);
 }
@@ -839,7 +839,7 @@ fn radii(value: &Dynamic) -> Res<RoundedRectRadii> {
     clippy::too_many_lines,
     reason = "a flat list of registrations is easiest to scan"
 )]
-fn register_paints(engine: &mut Engine, images: &Images) {
+fn register_paints(engine: &mut Engine, resources: &Resources) {
     let byte = |v: &Dynamic| -> Res<u8> {
         let v = int(v)?;
         u8::try_from(v)
@@ -994,10 +994,10 @@ fn register_paints(engine: &mut Engine, images: &Images) {
         |g: &mut Gradient, a: Dynamic| -> Res<Gradient> { Ok(g.clone().with_alpha(num_f32(&a)?)) },
     );
 
-    let images = images.clone();
+    let resources = resources.clone();
     module(engine, "Image", move |m| {
         m.set_native_fn("new", move |id: Dynamic| -> Res<ImagePaint> {
-            lookup_image(&images, int(&id)?)
+            lookup_image(&resources, int(&id)?)
         });
     });
     engine.register_get("id", |i: &mut ImagePaint| i.id);
@@ -1146,13 +1146,13 @@ fn image_placement(image: &ImagePaint, at: &Dynamic) -> Res<Affine> {
     Ok(Affine::translate(point(at)?.to_vec2()))
 }
 
-fn lookup_image(images: &Images, id: i64) -> Res<ImagePaint> {
-    let store = &mut *images.borrow_mut();
+fn lookup_image(resources: &Resources, id: i64) -> Res<ImagePaint> {
+    let store = &mut *resources.borrow_mut();
     let Some(entry) = store.entries.get(&id) else {
         let mut ids: Vec<_> = store.entries.keys().copied().collect();
         ids.sort_unstable();
         return error(if ids.is_empty() {
-            format!("there is no image with ID {id}; upload an image in the Images panel first")
+            format!("there is no image with ID {id}; upload an image in the Resources panel first")
         } else {
             format!("there is no image with ID {id}; the uploaded images have IDs {ids:?}")
         });
@@ -1169,12 +1169,12 @@ fn lookup_image(images: &Images, id: i64) -> Res<ImagePaint> {
     })
 }
 
-fn image_paint(value: &Dynamic, images: &Images) -> Res<ImagePaint> {
+fn image_paint(value: &Dynamic, resources: &Resources) -> Res<ImagePaint> {
     if let Some(image) = value.read_lock::<ImagePaint>() {
         return Ok(image.clone());
     }
     match value.clone().try_cast::<INT>() {
-        Some(id) => lookup_image(images, id),
+        Some(id) => lookup_image(resources, id),
         None => error(format!(
             "expected an Image or an image ID, found {}",
             type_name(value)
@@ -1301,8 +1301,8 @@ fn register_render_context(engine: &mut Engine) {
 }
 
 /// Registers `draw_image`, which needs the uploaded images to accept an image ID.
-fn register_draw_image(engine: &mut Engine, images: &Images) {
-    let imgs = images.clone();
+fn register_draw_image(engine: &mut Engine, resources: &Resources) {
+    let imgs = resources.clone();
     engine.register_fn(
         "draw_image",
         move |c: &mut Ctx, image: Dynamic, at: Dynamic| -> Res<()> {
@@ -1311,7 +1311,7 @@ fn register_draw_image(engine: &mut Engine, images: &Images) {
             c.0.borrow_mut().draw_image(&image, placement)
         },
     );
-    let imgs = images.clone();
+    let imgs = resources.clone();
     engine.register_fn(
         "draw_image",
         move |c: &mut Ctx, image: Dynamic, x: Dynamic, y: Dynamic| -> Res<()> {

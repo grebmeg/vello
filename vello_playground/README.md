@@ -31,7 +31,7 @@ of them. The [gallery](https://linebender.org/vello/playground/gallery.html) sho
 examples, including scenes such as charts, user interfaces and maps from `scripts/gallery/`, and
 opens them in the playground with links such as `#example=bar-chart`.
 
-Uploaded images get an ID, shown in the Images panel, which scripts use as `Image::new(id)`.
+Uploaded images get an ID, shown in the Resources panel, which scripts use as `Image::new(id)`.
 Image 0 is a bundled photo. Uploads are kept in the browser's IndexedDB.
 
 Share copies a link that reproduces the frame on screen: the code, the uploaded images it draws,

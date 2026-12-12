@@ -28,8 +28,8 @@ const handlers = {
       self.postMessage({ type: 'image', id, error: String(error.message ?? error) });
     }
   },
-  removeImage({ id }) {
-    playground.remove_image(id);
+  removeResource({ id }) {
+    playground.remove_resource(id);
   },
   frame({ seq, source, width, height, pixelRatio, time, frame, mouseX, mouseY, mouseDown }) {
     const t0 = performance.now();
