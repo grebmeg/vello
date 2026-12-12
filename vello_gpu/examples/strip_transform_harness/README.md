@@ -116,8 +116,8 @@ frame as the measure of work:
 | Finest tile, step, on screen | Memory          | Work                                           |
 | ---------------------------- | --------------- | ---------------------------------------------- |
 | 4 px, 2×, 4 px (default)     | 1×              | 1×                                             |
-| 2 px, 2×, 4 px               | 1.6× to 2.2×    | the same; 0.4× when zoomed in 2× or more       |
-| 1 px, 2×, 4 px               | 2.9× to 4.8×    | the same; 0.2× when zoomed in 4× or more       |
+| 2 px, 2×, 4 px               | 1.6× to 2.2×    | the same; about 0.4× when zoomed in 2× or more |
+| 1 px, 2×, 4 px               | 2.9× to 4.8×    | the same; about 0.2× when zoomed in 4× or more |
 | 4 px, 4×, 4 px               | 0.7× to 0.9×    | up to 4× between the zoom factors of two grids |
 | 8 px, 2×, 8 px               | 0.5× to 0.7×    | 2× to 3×                                       |
 
