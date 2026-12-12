@@ -7,20 +7,17 @@
 import { DOCS } from './docs.js';
 import { Editor } from './editor.js';
 import { codeBlock, escapeHtml } from './highlight.js';
-import { Renderer, RendererCrash } from './renderer.js';
+import { BUNDLED_IMAGE, decodeImage, Renderer, RendererCrash } from './renderer.js';
 
 const SOURCE_KEY = 'vello-playground:source';
 const LIVE_KEY = 'vello-playground:live';
 const LAYOUT_KEY = 'vello-playground:layout';
-/** Uploaded images are scaled down to fit in this many pixels on each side. */
-const MAX_IMAGE_SIDE = 4096;
 const LIVE_DELAY_MS = 250;
 /** Browsers accept URLs of about 2 MB; images are compressed, then left out, to stay below this. */
 const MAX_LINK_LENGTH = 1 << 20;
 const SCENE_VERSION = 1;
 /** The largest render target side that the playground accepts, in pixels. */
 const MAX_SIDE = 8192;
-const BUNDLED_IMAGE = { id: 0, name: 'splash-flower.jpg', url: 'splash-flower.jpg' };
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('canvas');
@@ -684,19 +681,6 @@ const imageDb = {
     return this.request('readwrite', (store) => store.delete(id));
   },
 };
-
-/** Decodes `blob` into straight-alpha RGBA, scaled down to fit in `MAX_IMAGE_SIDE`. */
-async function decodeImage(blob) {
-  const bitmap = await createImageBitmap(blob);
-  const scale = Math.min(1, MAX_IMAGE_SIDE / Math.max(bitmap.width, bitmap.height));
-  const width = Math.max(1, Math.round(bitmap.width * scale));
-  const height = Math.max(1, Math.round(bitmap.height * scale));
-  const surface = new OffscreenCanvas(width, height);
-  const ctx = surface.getContext('2d');
-  ctx.drawImage(bitmap, 0, 0, width, height);
-  bitmap.close();
-  return { width, height, rgba: ctx.getImageData(0, 0, width, height).data, scaled: scale < 1 };
-}
 
 function addImage(image) {
   state.images.set(image.id, image);

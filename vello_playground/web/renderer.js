@@ -1,11 +1,15 @@
 // Copyright 2026 the Vello Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-// Runs scenes in a worker (see worker.js), one frame at a time. The worker is replaced when it
-// crashes or a frame takes too long, and the replacement gets the same images.
+// Runs scenes in a worker (see worker.js), one frame at a time, and decodes images for it. The
+// worker is replaced when it crashes or a frame takes too long, and the replacement gets the
+// same images.
 
 /** A frame that takes longer than this is assumed to be stuck, and the worker is replaced. */
 export const WATCHDOG_MS = 8000;
+/** Uploaded images are scaled down to fit in this many pixels on each side. */
+export const MAX_IMAGE_SIDE = 4096;
+export const BUNDLED_IMAGE = { id: 0, name: 'splash-flower.jpg', url: 'splash-flower.jpg' };
 
 /** Why a frame was not rendered: the worker crashed or was stopped while drawing it. */
 export class RendererCrash extends Error {}
@@ -128,4 +132,17 @@ export class Renderer {
     request.resolve({ result, pixels: pixels ?? null, width, height, scriptMs, renderMs });
     this.pump();
   }
+}
+
+export /** Decodes `blob` into straight-alpha RGBA, scaled down to fit in `MAX_IMAGE_SIDE`. */
+async function decodeImage(blob) {
+  const bitmap = await createImageBitmap(blob);
+  const scale = Math.min(1, MAX_IMAGE_SIDE / Math.max(bitmap.width, bitmap.height));
+  const width = Math.max(1, Math.round(bitmap.width * scale));
+  const height = Math.max(1, Math.round(bitmap.height * scale));
+  const surface = new OffscreenCanvas(width, height);
+  const ctx = surface.getContext('2d');
+  ctx.drawImage(bitmap, 0, 0, width, height);
+  bitmap.close();
+  return { width, height, rgba: ctx.getImageData(0, 0, width, height).data, scaled: scale < 1 };
 }
