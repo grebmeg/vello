@@ -54,8 +54,14 @@ export function highlight(source) {
   let html = '';
   let last = 0;
   for (const match of source.matchAll(TOKEN)) {
-    const start = match.index;
-    const text = match[0];
+    let start = match.index;
+    let text = match[0];
+    // Skip the `!` that was emitted with the macro name before it.
+    if (start < last) {
+      text = text.slice(last - start);
+      start = last;
+      if (!text) continue;
+    }
     html += escapeHtml(source.slice(last, start));
     last = start + text.length;
     const groups = match.groups;
