@@ -66,8 +66,8 @@ use a CLI that is not on `PATH`. The page needs WebGL2.
 - **Run benchmark** measures what a frame costs. See [Benchmark](#benchmark).
 
 `window.harness` drives the page from the console or from scripts, for example
-`harness.add('star', 300, 200)`, `harness.setView(0.5, 0, 2)`, `harness.frame()` and
-`harness.sweep()`.
+`harness.add('star', 300, 200)`, `harness.setView(0.5, 0, 2)`, `harness.frame()`,
+`harness.setIndex(4, 2, 4)`, `harness.sweep()` and `harness.bench()`.
 
 ## How it works
 

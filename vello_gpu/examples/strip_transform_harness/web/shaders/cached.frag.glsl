@@ -208,7 +208,8 @@ float curves(vec2 center) {
             vec2 previous = p0;
             for (int j = 1; j <= pieces; j++) {
                 float t = float(j) / float(pieces);
-                vec2 point = j == pieces ? p3 : p0 + t * chord + (3.0 * t * (1.0 - t)) * (e1 * (1.0 - t) + e2 * t);
+                vec2 bulge = (3.0 * t * (1.0 - t)) * (e1 * (1.0 - t) + e2 * t);
+                vec2 point = j == pieces ? p3 : p0 + t * chord + bulge;
                 COUNT(y);
                 area -= edge_area(previous, point);
                 previous = point;
