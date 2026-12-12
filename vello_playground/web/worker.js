@@ -12,6 +12,8 @@ self.velloPlaygroundPanic = (message) => {
 };
 
 let playground = null;
+/** Whether frames are rendered with Vello GPU, which returns them as `ImageBitmap`s. */
+let useGpu = false;
 
 function crash(error) {
   self.postMessage({ type: 'crash', message: panicMessage ?? String(error) });
@@ -39,17 +41,45 @@ const handlers = {
   removeResource({ id }) {
     playground.remove_resource(id);
   },
+  backend({ gpu }) {
+    try {
+      playground.set_renderer(gpu);
+      useGpu = gpu;
+      self.postMessage({ type: 'backend' });
+    } catch (error) {
+      if (panicMessage) return crash(error);
+      self.postMessage({ type: 'backend', error: String(error.message ?? error) });
+    }
+  },
   frame({ seq, source, width, height, pixelRatio, time, frame, mouseX, mouseY, mouseDown }) {
     const t0 = performance.now();
-    const result = playground.run(source, width, height, pixelRatio, time, frame, mouseX, mouseY, mouseDown);
+    let result = playground.run(source, width, height, pixelRatio, time, frame, mouseX, mouseY, mouseDown);
     const t1 = performance.now();
     let pixels = null;
-    if (result.ok) pixels = playground.render();
+    let bitmap = null;
+    if (result.ok && useGpu) {
+      try {
+        bitmap = playground.render_bitmap();
+      } catch (error) {
+        if (panicMessage) return crash(error);
+        result = {
+          ...result,
+          ok: false,
+          message: `Vello GPU could not render the scene: ${error.message ?? error}`,
+          hint: 'switch to CPU in the preview bar',
+        };
+      }
+    } else if (result.ok) {
+      pixels = playground.render();
+    }
     const t2 = performance.now();
     const message = { type: 'frame', seq, result, width, height, scriptMs: t1 - t0, renderMs: t2 - t1 };
     if (pixels) {
       message.pixels = pixels.buffer;
       self.postMessage(message, [pixels.buffer]);
+    } else if (bitmap) {
+      message.bitmap = bitmap;
+      self.postMessage(message, [bitmap]);
     } else {
       self.postMessage(message);
     }

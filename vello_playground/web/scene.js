@@ -7,7 +7,7 @@
 import { setReference } from './completion.js';
 import { Editor } from './editor.js';
 import { escapeHtml } from './highlight.js';
-import { BUNDLED_IMAGE, decodeImage, Renderer, RendererCrash } from './renderer.js';
+import { BUNDLED_IMAGE, decodeImage, drawFrame, Renderer, RendererCrash } from './renderer.js';
 import { encodeScene, SCENE_VERSION } from './share.js';
 
 const LIVE_DELAY_MS = 250;
@@ -224,7 +224,8 @@ export class LiveScene {
     );
   }
 
-  show({ result, pixels, width, height }) {
+  show(frame) {
+    const { result, width, height } = frame;
     this.animated = result.animated;
     this.interactive = result.interactive;
     if (result.ok) {
@@ -234,7 +235,7 @@ export class LiveScene {
         this.canvas.width = width;
         this.canvas.height = height;
       }
-      this.context2d.putImageData(new ImageData(new Uint8ClampedArray(pixels), width, height), 0, 0);
+      drawFrame(this.context2d, frame);
       this.canvas.classList.remove('stale');
     } else {
       this.error = result;

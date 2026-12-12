@@ -102,6 +102,16 @@
           <button class="chip" id="fixed-size" title="The preview renders at the size from the shared link. Click to fit it to the window instead." hidden></button>
           <span class="spacer"></span>
           <span class="stats" id="stats"></span>
+          <div class="segmented" role="radiogroup" aria-label="Renderer">
+            <label title="Render with Vello CPU, in WebAssembly">
+              <input type="radio" name="backend" value="cpu" checked>
+              <span>CPU</span>
+            </label>
+            <label title="Render with Vello GPU, through WebGL2">
+              <input type="radio" name="backend" value="gpu">
+              <span>GPU</span>
+            </label>
+          </div>
           <button class="icon" id="download" title="Download as PNG" aria-label="Download as PNG">
             <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v8M4.5 7L8 10.5 11.5 7M3 13.5h10" /></svg>
           </button>

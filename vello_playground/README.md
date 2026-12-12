@@ -1,8 +1,8 @@
 # Vello Playground
 
 A browser playground, in the spirit of [Shadertoy](https://www.shadertoy.com), for drawing 2D
-vector scenes with [Vello CPU](../vello_cpu). Write a scene on the left and see it rendered on the
-right as you type. It is deployed with the other web demos at
+vector scenes with [Vello CPU](../vello_cpu) or [Vello GPU](../vello_gpu). Write a scene on the
+left and see it rendered on the right as you type. It is deployed with the other web demos at
 <https://linebender.org/vello/playground/>.
 
 ## Writing scenes
@@ -40,8 +40,14 @@ photo, and text uses the bundled Roboto until `ctx.set_font` picks another font.
 TrueType or OpenType files or collections; text is laid out without shaping. Uploads are kept in
 the browser's IndexedDB.
 
+The CPU and GPU switch in the preview bar picks the renderer, and is remembered. Vello GPU draws
+with WebGL2 on an `OffscreenCanvas` in the worker; where that is unavailable, the playground
+says so and stays on Vello CPU. Images larger than 4094 pixels on a side are scaled down when
+they are uploaded, so that they fit into Vello GPU's image atlas. The guide, the gallery and
+embedded scenes always use Vello CPU.
+
 Share copies a link that reproduces the frame on screen: the code, the uploaded resources it uses,
-the canvas size and pixel ratio, the time, the frame number and the mouse. Everything is
+the canvas size and pixel ratio, the time, the frame number, the mouse and the renderer. Everything is
 compressed into the URL fragment, so nothing is uploaded anywhere. Opening the link renders at the
 shared size until you click the size in the preview bar.
 
@@ -82,9 +88,9 @@ cargo test -p vello_playground
 ## Layout
 
 - `src/` is the engine: `rustish.rs` rewrites Rust syntax into Rhai, `api.rs` registers the Vello
-  API, `reference.rs` documents it for the editor, `canvas.rs` wraps the Vello CPU render context
-  with the limits that keep scripts from hanging or crashing the page, and `web.rs` holds the
-  `wasm-bindgen` bindings.
+  API, `reference.rs` documents it for the editor, `canvas.rs` wraps the Vello CPU or Vello GPU
+  render context with the limits that keep scripts from hanging or crashing the page, and `web.rs`
+  holds the `wasm-bindgen` bindings and renders with Vello GPU.
 - `scripts/` holds the bundled examples: a tour of the API, and the gallery in `scripts/gallery/`.
 - `web/` is the front end, plain ES modules with no build step. Scripts run and render in a Web
   Worker (`worker.js`), which `renderer.js` replaces if it crashes or takes too long. The

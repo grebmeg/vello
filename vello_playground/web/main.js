@@ -8,12 +8,13 @@ import { setReference } from './completion.js';
 import { DOCS } from './docs.js';
 import { Editor } from './editor.js';
 import { codeBlock, escapeHtml } from './highlight.js';
-import { BUNDLED_IMAGE, decodeImage, Renderer, RendererCrash } from './renderer.js';
+import { BUNDLED_IMAGE, decodeImage, drawFrame, Renderer, RendererCrash } from './renderer.js';
 import { decodeScene, encodeScene, SCENE_VERSION } from './share.js';
 
 const SOURCE_KEY = 'vello-playground:source';
 const LIVE_KEY = 'vello-playground:live';
 const LAYOUT_KEY = 'vello-playground:layout';
+const BACKEND_KEY = 'vello-playground:backend';
 const LIVE_DELAY_MS = 250;
 /** Browsers accept URLs of about 2 MB; images are compressed, then left out, to stay below this. */
 const MAX_LINK_LENGTH = 1 << 20;
@@ -59,6 +60,8 @@ const state = {
   usedResourcesSource: '',
   /** A render size from a shared link, used instead of the preview's size until it is cleared. */
   fixedSize: null,
+  /** `'cpu'` or `'gpu'`: whether frames are rendered with Vello CPU or Vello GPU. */
+  backend: 'cpu',
 };
 
 // Editor
@@ -124,8 +127,44 @@ function startRenderer() {
       showError({ message, crash: true });
     },
     onResourceError: (id, message) => toast(`Resource ${id} could not be added: ${message}`),
+    onBackendError: (message) => gpuUnavailable(message),
   });
+  if (state.backend === 'gpu') setBackend('gpu', { save: false });
 }
+
+// Vello CPU or Vello GPU
+
+const backendInputs = document.querySelectorAll('input[name="backend"]');
+
+function showBackend(backend) {
+  state.backend = backend;
+  for (const input of backendInputs) input.checked = input.value === backend;
+}
+
+/**
+ * Renders the next frames with Vello CPU (`'cpu'`) or Vello GPU (`'gpu'`), and remembers the
+ * choice for the next visit if `save` is set.
+ */
+async function setBackend(backend, { save = true } = {}) {
+  showBackend(backend);
+  if (save) localStorage.setItem(BACKEND_KEY, backend);
+  state.needsFrame = true;
+  try {
+    await renderer.setBackend(backend);
+  } catch (error) {
+    gpuUnavailable(error.message);
+  }
+}
+
+function gpuUnavailable(message) {
+  showBackend('cpu');
+  localStorage.setItem(BACKEND_KEY, 'cpu');
+  state.needsFrame = true;
+  toast(`Vello GPU can't run in this browser, so the scene is drawn with Vello CPU: ${message}`);
+}
+
+for (const input of backendInputs) input.addEventListener('change', () => setBackend(input.value));
+showBackend(localStorage.getItem(BACKEND_KEY) === 'gpu' ? 'gpu' : 'cpu');
 
 // Frame loop
 
@@ -170,6 +209,7 @@ function tick() {
   renderer.render(inputs).then(
     (frame) => {
       if (state.inFlight === request) onFrame(inputs, frame);
+      else frame.bitmap?.close();
     },
     (error) => {
       if (!(error instanceof RendererCrash)) throw error;
@@ -177,7 +217,8 @@ function tick() {
   );
 }
 
-function onFrame(inputs, { result, pixels, width, height, scriptMs, renderMs }) {
+function onFrame(inputs, frame) {
+  const { result, width, height, scriptMs, renderMs } = frame;
   state.inFlight = null;
   state.inputs = { animated: result.animated, interactive: result.interactive };
 
@@ -194,7 +235,7 @@ function onFrame(inputs, { result, pixels, width, height, scriptMs, renderMs }) 
       canvas.height = height;
     }
     layoutCanvas();
-    context2d.putImageData(new ImageData(new Uint8ClampedArray(pixels), width, height), 0, 0);
+    drawFrame(context2d, frame);
     canvas.classList.remove('stale');
     clearError();
 
@@ -475,6 +516,7 @@ async function shareLink() {
       frame: shown.frame,
       mouse: [shown.mouseX, shown.mouseY, shown.mouseDown],
       paused: !state.playing,
+      renderer: state.backend,
     });
   }
   return sceneLink(`${location.origin}${location.pathname}#scene=`, scene);
@@ -676,6 +718,10 @@ function applySharedInputs(scene) {
     const [x, y, down] = scene.mouse;
     state.pointer = { x: number(x, 0), y: number(y, 0), down: down === true };
   }
+  if (scene.renderer === 'cpu' || scene.renderer === 'gpu') {
+    if (renderer) setBackend(scene.renderer, { save: false });
+    else showBackend(scene.renderer);
+  }
 }
 
 async function sameBytes(a, b) {
@@ -751,6 +797,7 @@ function describeSharedScene(scene, { moved, failed }) {
   const details = [];
   if (state.fixedSize) details.push(`at ${state.fixedSize.width}×${state.fixedSize.height}`);
   if (!state.playing) details.push(`paused at ${state.pausedAt.toFixed(2)} s`);
+  if (scene.renderer === 'gpu') details.push('drawn with Vello GPU');
   const added = [...scene.images, ...scene.fonts].filter((resource) => !failed.includes(resource));
   if (added.length) details.push(`with ${listResources(added)}`);
   let message = `Opened a shared scene${details.length ? ` ${details.join(', ')}` : ''}.`;

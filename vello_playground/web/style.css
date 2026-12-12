@@ -653,6 +653,52 @@ button.icon {
   min-width: 70px;
 }
 
+.segmented {
+  display: inline-flex;
+  flex: none;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-2);
+}
+
+.segmented label {
+  position: relative;
+  cursor: pointer;
+}
+
+.segmented input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.segmented span {
+  display: block;
+  padding: 2px 9px;
+  border-radius: 5px;
+  color: var(--muted);
+  font: 600 11px var(--sans);
+  letter-spacing: 0.04em;
+  transition: background 0.12s, color 0.12s;
+}
+
+.segmented label:hover span {
+  color: var(--text);
+}
+
+.segmented input:checked + span {
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  color: white;
+}
+
+.segmented input:focus-visible + span {
+  outline: 2px solid var(--accent-2);
+  outline-offset: 1px;
+}
+
 button.chip {
   height: 24px;
   padding: 0 8px;
