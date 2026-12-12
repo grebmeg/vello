@@ -169,6 +169,32 @@ pub fn examples() -> Array {
         .collect()
 }
 
+/// Returns the script API reference as an array of `{ kind, owner, name, signature, arity,
+/// variadic, returns, doc }` objects, for the editor's completions and hover docs. `kind` is one
+/// of `type`, `variable`, `constant`, `function`, `macro`, `method` and `field`; `returns` is
+/// `undefined` when the item has no type, and `doc` is empty for an overload of the item before
+/// it.
+#[wasm_bindgen(js_name = apiReference)]
+pub fn api_reference() -> Array {
+    crate::reference::items()
+        .into_iter()
+        .map(|item| {
+            let object = Object::new();
+            set(&object, "kind", item.kind.as_str());
+            set(&object, "owner", item.owner);
+            set(&object, "name", item.name);
+            set(&object, "signature", item.signature);
+            set(&object, "arity", item.arity);
+            set(&object, "variadic", item.variadic);
+            if let Some(returns) = item.returns {
+                set(&object, "returns", returns);
+            }
+            set(&object, "doc", item.doc);
+            object
+        })
+        .collect()
+}
+
 fn set(object: &Object, key: &str, value: impl Into<JsValue>) {
     Reflect::set(object, &key.into(), &value.into()).expect("setting a property of a plain object");
 }

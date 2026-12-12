@@ -34,6 +34,8 @@
 
 mod api;
 mod canvas;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod reference;
 mod rustish;
 mod values;
 #[cfg(target_arch = "wasm32")]
