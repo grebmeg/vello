@@ -108,7 +108,7 @@ impl Harness {
         self.scene.quads_from(first_quad as usize).to_vec()
     }
 
-    pub fn levels(&self) -> Vec<u32> {
+    pub fn levels(&self) -> Vec<f64> {
         self.scene.levels().to_vec()
     }
 

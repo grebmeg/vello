@@ -27,37 +27,48 @@
 //! pixel or crosses the line `x = r` above it, and where it only crosses the line above, it
 //! contributes plus or minus one whatever its shape.
 //!
-//! A tile therefore stores the curves near it and one number, [`Index::tiles`]' winding: the sum
-//! of the crossings of the tile's left edge above the tile, by the curves that are not near it.
-//! A fragment adds the contributions of the tile's curves to that number.
+//! A tile therefore has a list of the curves near it and one number, its winding: the sum of the
+//! crossings of the tile's left edge above the tile, by the curves that are not near it. A
+//! fragment adds the contributions of the tile's curves to that number.
 //!
-//! "Near" means that the convex hull of the curve intersects the tile grown by [`MARGIN`] on
+//! "Near" means that the convex hull of the curve intersects the tile grown by a margin on
 //! every side. The curves outside are away from the footprint of any pixel whose center is in
-//! the tile, as long as the footprint is at most twice [`MARGIN`] wide. Zooming out makes the
-//! footprint larger, so there is one tile grid per power of two of the zoom, each with tiles
-//! twice as large as the one before. The last level has no grid: it is a single tile with all
-//! curves, for when the whole path is a few pixels large.
+//! the tile, as long as the footprint is at most twice the margin wide. Zooming out makes the
+//! footprint larger, so there are several tile grids, each for a range of zoom factors, with
+//! larger tiles and a larger margin for smaller zoom factors. See [`IndexOptions`]. The last
+//! level has no grid: it is a single tile with all curves, for when the whole path is a few
+//! pixels large.
+//!
+//! # Storage
+//!
+//! Consecutive curves of a subpath share a point, so a curve is stored as one record: its end
+//! point, two deviations and its bend. Its start point is the point of the record before it.
+//! The first record of a subpath has only a point. See [`records`].
+//!
+//! A tile's curves are mostly consecutive, so its list holds runs of records. Most tiles have a
+//! single run, which is stored in the tile's quad. See [`Index::quads`].
 
 use vello_common::flatten::{Line, Point};
 use vello_common::kurbo::{self, BezPath, CubicBez, ParamCurve, PathEl, QuadBez};
 use vello_common::peniko::Fill;
 
-use crate::artifact::{QUAD_FILL, TILE, is_filled};
+use crate::artifact::is_filled;
 
 /// The largest bend of a curve, in reference pixels. See [`Curve::sqrt_bend`].
 ///
-/// Curves that bend more are split when baking. This keeps the hull of a curve close to the
-/// curve, and bounds the number of pieces the shader needs at a given zoom.
-pub const MAX_BEND: f64 = 2.;
+/// Curves that bend more are split when baking. This bounds how far control points are from
+/// their chord, and the number of pieces the shader needs at a given zoom.
+pub const MAX_BEND: f64 = 1.5;
 
 /// The accuracy, in reference pixels, of the outlines of strokes. This becomes visible at a zoom
 /// of about 0.25 divided by this. Filled paths are stored as they are.
 pub const STROKE_TOLERANCE: f64 = 1. / 1024.;
 
-/// How far around a tile its curves are collected, in pixels of the tile's level.
+/// How far around a tile its curves are collected, in screen pixels at the smallest zoom factor
+/// that the tile's level is drawn at.
 ///
-/// A pixel's footprint is at most one such pixel wide on the level that the zoom selects, so
-/// half a pixel would do. The rest absorbs rounding in the shader.
+/// A pixel's footprint is one such pixel wide, so half a pixel would do. The rest absorbs
+/// rounding in the shader.
 pub const MARGIN: f64 = 0.625;
 
 /// The most pieces a curve is flattened into, here and in the shader.
@@ -66,37 +77,84 @@ pub const MAX_SUBDIVISIONS: u32 = 64;
 /// The flattening tolerance of Vello's strip generation, in pixels.
 pub const DEFAULT_TOLERANCE: f64 = 0.25;
 
-/// A path is drawn as a whole, without a tile grid, once it is at most this many pixels wide
-/// and high.
-const WHOLE_EXTENT: f64 = 8.;
+/// The number of units of [`Curve::d1`] and [`Curve::d2`] per reference pixel.
+pub const DEVIATION_SCALE: f64 = 16384.;
 
-/// A cubic Bézier curve in reference space. Straight lines have `p1 == p0` and `p2 == p3`.
+/// The largest deviation that a record can hold. Deviations take 14 bits each.
+const MAX_DEVIATION: f64 = 8191.;
+
+/// The number of units of [`Curve::sqrt_bend`] per square root of a reference pixel.
+pub const SQRT_BEND_SCALE: f64 = 200.;
+
+/// The most curves in one run of a tile's list.
+pub const MAX_RUN: u32 = 256;
+
+/// The number of records that list entries can address.
+const MAX_RECORDS: usize = 1 << 24;
+
+/// A path is drawn as a whole, without a tile grid, while it is at most this many pixels wide
+/// and high.
+const WHOLE_EXTENT: f64 = 16.;
+
+/// A cubic Bézier curve in reference space.
+///
+/// The control points are `p0 + (p3 - p0) / 3 + d1` and `p0 + (p3 - p0) * 2 / 3 + d2`, so that
+/// the curve is its chord plus `3 t (1 - t) ((1 - t) d1 + t d2)`. Straight lines have no
+/// deviations.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Curve {
     /// Start point. Equal to the end point of the previous curve of the same subpath.
     pub p0: [f32; 2],
-    /// First control point.
-    pub p1: [f32; 2],
-    /// Second control point.
-    pub p2: [f32; 2],
     /// End point.
     pub p3: [f32; 2],
-    /// The square root of the curve's bend, or zero for a line.
-    ///
-    /// The bend is three times the larger of the second differences `|p0 - 2 p1 + p2|` and
-    /// `|p1 - 2 p2 + p3|`. Split into `n` equal parts, the curve stays within `bend / (4 n²)`
-    /// of the chords of the parts.
-    pub sqrt_bend: f32,
+    /// How far the first control point is from the point at a third of the chord, in units of
+    /// `1 / DEVIATION_SCALE` reference pixels.
+    pub d1: [i16; 2],
+    /// How far the second control point is from the point at two thirds of the chord.
+    pub d2: [i16; 2],
 }
 
 impl Curve {
-    /// The number of line pieces the curve is flattened into, given [`sqrt_detail`].
-    pub fn subdivisions(&self, sqrt_detail: f32) -> u32 {
-        ((self.sqrt_bend * sqrt_detail).ceil() as u32).clamp(1, MAX_SUBDIVISIONS)
+    /// A measure of how far the curve is from its chord, as its square root in units of
+    /// `1 / SQRT_BEND_SCALE`, rounded up to at most 255. Zero for a line.
+    ///
+    /// The bend is three times the larger of the second differences `|p0 - 2 p1 + p2|` and
+    /// `|p1 - 2 p2 + p3|` of the control points. Split into `n` equal parts, the curve stays
+    /// within `bend / (4 n²)` of the chords of the parts.
+    pub fn sqrt_bend(&self) -> u32 {
+        let [d1, d2] = [self.d1, self.d2].map(|d| kurbo::Vec2::new(d[0].into(), d[1].into()));
+        let bend = 3. * (d2 - 2. * d1).hypot().max((d1 - 2. * d2).hypot()) / DEVIATION_SCALE;
+        (bend.sqrt() * SQRT_BEND_SCALE).ceil().min(255.) as u32
     }
 
-    fn points(&self) -> [kurbo::Point; 4] {
-        [self.p0, self.p1, self.p2, self.p3].map(point)
+    /// The number of line pieces the curve is flattened into, given [`sqrt_detail`].
+    pub fn subdivisions(&self, sqrt_detail: f32) -> u32 {
+        subdivisions(self.sqrt_bend(), sqrt_detail)
+    }
+
+    /// The control points.
+    pub fn points(&self) -> [kurbo::Point; 4] {
+        let (p0, p3) = (point(self.p0), point(self.p3));
+        let deviation = |d: [i16; 2]| {
+            kurbo::Vec2::new(
+                f64::from(d[0]) / DEVIATION_SCALE,
+                f64::from(d[1]) / DEVIATION_SCALE,
+            )
+        };
+        [
+            p0,
+            p0.lerp(p3, 1. / 3.) + deviation(self.d1),
+            p0.lerp(p3, 2. / 3.) + deviation(self.d2),
+            p3,
+        ]
+    }
+
+    /// The point at parameter `t`.
+    fn eval(&self, t: f64) -> kurbo::Point {
+        let (p0, p3) = (point(self.p0), point(self.p3));
+        let d = |k: usize| (1. - t) * f64::from(self.d1[k]) + t * f64::from(self.d2[k]);
+        let scale = 3. * t * (1. - t) / DEVIATION_SCALE;
+        p0.lerp(p3, t) + scale * kurbo::Vec2::new(d(0), d(1))
     }
 
     /// Where the chord from `p0` to `p3` crosses the vertical line at `x`: the y coordinate, and
@@ -104,7 +162,7 @@ impl Curve {
     ///
     /// A point exactly on the line counts as being left of it, as in the shader.
     fn chord_crossing(&self, x: f64) -> Option<(f64, i32)> {
-        let [p0, _, _, p3] = self.points();
+        let (p0, p3) = (point(self.p0), point(self.p3));
         let (right0, right3) = (p0.x > x, p3.x > x);
         if right0 == right3 {
             return None;
@@ -112,6 +170,15 @@ impl Curve {
         let y = p0.y + (x - p0.x) * (p3.y - p0.y) / (p3.x - p0.x);
         Some((y, i32::from(right0) - i32::from(right3)))
     }
+}
+
+/// The number of line pieces a curve with the given [`Curve::sqrt_bend`] is flattened into,
+/// given [`sqrt_detail`].
+///
+/// The shader computes this with the same single multiplication, so that it flattens exactly
+/// like [`flatten`].
+pub fn subdivisions(sqrt_bend: u32, sqrt_detail: f32) -> u32 {
+    ((sqrt_bend as f32 * sqrt_detail).ceil() as u32).clamp(1, MAX_SUBDIVISIONS)
 }
 
 /// Append the outline `path`, given in reference space, to `curves`.
@@ -178,32 +245,27 @@ impl Builder<'_> {
     }
 
     fn curve_to(&mut self, cubic: CubicBez) {
-        let bend = bend_of(cubic);
+        let [p0, p1, p2, p3] = [cubic.p0, cubic.p1, cubic.p2, cubic.p3].map(kurbo::Point::to_vec2);
+        let bend = 3. * (p0 - 2. * p1 + p2).hypot().max((p1 - 2. * p2 + p3).hypot());
         self.current = cubic.p3;
         if !bend.is_finite() {
             self.finite = false;
             return;
         }
+        // The parts of a curve split into `n` equal parts bend `n²` times less.
         let parts = (bend / MAX_BEND).sqrt().ceil().max(1.);
         for i in 0..parts as u32 {
             let part = cubic.subsegment(f64::from(i) / parts..f64::from(i + 1) / parts);
             let p0 = self.last;
-            let p1 = self.stored(part.p1);
-            let p2 = self.stored(part.p2);
             let p3 = self.stored(part.p3);
             self.last = p3;
-            if p0 == p1 && p1 == p2 && p2 == p3 {
-                continue;
+            // Relative to the chord as stored, which is the one that the shader sees.
+            let (start, end) = (point(p0), point(p3));
+            let d1 = deviation(part.p1 - start.lerp(end, 1. / 3.));
+            let d2 = deviation(part.p2 - start.lerp(end, 2. / 3.));
+            if p0 != p3 || d1 != [0; 2] || d2 != [0; 2] {
+                self.curves.push(Curve { p0, p3, d1, d2 });
             }
-            // Of the curve as stored, which is the one that the shader flattens.
-            let bend = bend_of(CubicBez::new(point(p0), point(p1), point(p2), point(p3)));
-            self.curves.push(Curve {
-                p0,
-                p1,
-                p2,
-                p3,
-                sqrt_bend: bend.sqrt() as f32,
-            });
         }
     }
 
@@ -219,10 +281,9 @@ impl Builder<'_> {
         if p0 != p3 {
             self.curves.push(Curve {
                 p0,
-                p1: p0,
-                p2: p3,
                 p3,
-                sqrt_bend: 0.,
+                d1: [0; 2],
+                d2: [0; 2],
             });
         }
     }
@@ -232,100 +293,247 @@ fn point(p: [f32; 2]) -> kurbo::Point {
     kurbo::Point::new(f64::from(p[0]), f64::from(p[1]))
 }
 
-/// See [`Curve::sqrt_bend`].
-fn bend_of(cubic: CubicBez) -> f64 {
-    let [p0, p1, p2, p3] = [cubic.p0, cubic.p1, cubic.p2, cubic.p3].map(kurbo::Point::to_vec2);
-    3. * (p0 - 2. * p1 + p2).hypot().max((p1 - 2. * p2 + p3).hypot())
+/// A deviation in the units of [`Curve::d1`].
+///
+/// Deviations are at most a third of [`MAX_BEND`] long, which is the most that fits.
+fn deviation(d: kurbo::Vec2) -> [i16; 2] {
+    [d.x, d.y].map(|v| {
+        (v * DEVIATION_SCALE)
+            .round()
+            .clamp(-MAX_DEVIATION, MAX_DEVIATION) as i16
+    })
 }
 
-/// The factor that turns [`Curve::sqrt_bend`] into the number of pieces that keep a curve
-/// within `tolerance` screen pixels at `zoom` screen pixels per reference pixel.
+/// The factor that turns [`Curve::sqrt_bend`] into the number of pieces that keep a curve within
+/// `tolerance` screen pixels at `zoom` screen pixels per reference pixel.
 ///
 /// A piece of a curve that is split into `n` equal parts is at most `bend / (4 n²)` away from
 /// its chord. The page computes the same value for the shader.
 pub fn sqrt_detail(zoom: f64, tolerance: f64) -> f32 {
-    (zoom / (4. * tolerance)).sqrt() as f32
+    ((zoom / (4. * tolerance)).sqrt() / SQRT_BEND_SCALE) as f32
 }
 
 /// Append the lines that the shader flattens `curves` into, in reference space.
 pub fn flatten(curves: &[Curve], zoom: f64, tolerance: f64, lines: &mut Vec<Line>) {
     let sqrt_detail = sqrt_detail(zoom, tolerance);
+    let stored = |p: kurbo::Point| Point::new(p.x as f32, p.y as f32);
     for curve in curves {
-        let [p0, p1, p2, p3] = curve.points();
         let pieces = curve.subdivisions(sqrt_detail);
-        let mut previous = p0;
+        let mut previous = Point::new(curve.p0[0], curve.p0[1]);
         for i in 1..=pieces {
             let point = if i == pieces {
-                p3
+                Point::new(curve.p3[0], curve.p3[1])
             } else {
-                CubicBez::new(p0, p1, p2, p3).eval(f64::from(i) / f64::from(pieces))
+                stored(curve.eval(f64::from(i) / f64::from(pieces)))
             };
-            let stored = |p: kurbo::Point| Point::new(p.x as f32, p.y as f32);
-            lines.push(Line::new(stored(previous), stored(point)));
+            lines.push(Line::new(previous, point));
             previous = point;
         }
     }
 }
 
-/// The quads of one level of an [`Index`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// The records that store `curves`: four words each, and the index of the record of every curve.
+///
+/// A record is `[x, y, first, second]`: the bits of the end point of a curve, and two words
+/// with a deviation each as `x & 0x3fff | (y & 0x3fff) << 14`. The top four bits of `first` and
+/// of `second` are the low and the high half of [`Curve::sqrt_bend`]. See [`unpack_record`].
+///
+/// The curve starts at the point of the record before it. Where a curve does not start at the
+/// end of the curve before it, a record with only its start point comes first.
+pub fn records(curves: &[Curve]) -> (Vec<u32>, Vec<u32>) {
+    let mut words = Vec::with_capacity(curves.len() * 4 + 4);
+    let mut indices = Vec::with_capacity(curves.len());
+    let mut last = None;
+    let pack = |d: [i16; 2], bits: u32| {
+        (d[0] as u32 & 0x3fff) | ((d[1] as u32 & 0x3fff) << 14) | ((bits & 0xf) << 28)
+    };
+    for curve in curves {
+        if last != Some(curve.p0) {
+            words.extend([curve.p0[0].to_bits(), curve.p0[1].to_bits(), 0, 0]);
+        }
+        indices.push((words.len() / 4) as u32);
+        let sqrt_bend = curve.sqrt_bend();
+        words.extend([
+            curve.p3[0].to_bits(),
+            curve.p3[1].to_bits(),
+            pack(curve.d1, sqrt_bend),
+            pack(curve.d2, sqrt_bend >> 4),
+        ]);
+        last = Some(curve.p3);
+    }
+    assert!(
+        words.len() / 4 <= MAX_RECORDS,
+        "a path has too many curves for its index"
+    );
+    (words, indices)
+}
+
+/// The deviations and [`Curve::sqrt_bend`] of a curve, from the last two words of its record.
+pub fn unpack_record(first: u32, second: u32) -> ([i16; 2], [i16; 2], u32) {
+    // Sign-extends the 14 bits above `shift`.
+    let field = |word: u32, shift: u32| ((word << (18 - shift)) as i32 >> 18) as i16;
+    (
+        [field(first, 0), field(first, 14)],
+        [field(second, 0), field(second, 14)],
+        (first >> 28) | ((second >> 28) << 4),
+    )
+}
+
+/// The tile grids of an [`Index`].
+///
+/// Level `k` has tiles of `finest_tile * ratio^k` reference pixels. It is drawn at the zoom
+/// factors at which its tiles are at least `tile_pixels` screen pixels large and those of
+/// level `k - 1` are not. The first level is also drawn at all larger zoom factors.
+///
+/// Smaller tiles on screen have fewer curves each, which is less work per fragment. They take
+/// more memory: more tiles, and for the same range of zoom factors, more levels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IndexOptions {
+    /// The size of the tiles of the first level, in reference pixels. A power of two.
+    pub finest_tile: f64,
+    /// How much larger the tiles of a level are than those of the level before. A power of two.
+    pub ratio: f64,
+    /// The smallest size at which tiles are drawn, in screen pixels.
+    pub tile_pixels: f64,
+}
+
+impl Default for IndexOptions {
+    fn default() -> Self {
+        Self {
+            finest_tile: 4.,
+            ratio: 2.,
+            tile_pixels: 4.,
+        }
+    }
+}
+
+/// One level of an [`Index`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Level {
-    /// Index of the level's first quad. Band quads come first.
+    /// Index of the level's first quad.
     pub first_quad: u32,
-    /// Number of quads whose fragments compute coverage from the curves of their tile.
+    /// Number of quads with curves, one per tile. They come first.
     pub band_quads: u32,
-    /// Number of quads whose fragments are fully covered.
+    /// Number of quads without curves. Their fragments are fully covered.
     pub fill_quads: u32,
+    /// The size of the level's tiles in reference pixels, or zero for the level that has the
+    /// whole artifact as its single tile.
+    pub tile: f64,
+    /// The smallest zoom factor, in screen pixels per reference pixel, to draw the level at.
+    pub min_zoom: f64,
 }
 
 /// Which curves each tile needs, for every level.
 #[derive(Clone, Debug, Default)]
 pub struct Index {
-    /// Curve indices. A tile's curves are consecutive.
+    /// Runs of curves as `first record | (count - 1) << 24`. A tile's runs are consecutive.
     pub lists: Vec<u32>,
-    /// One record per tile that has curves: first list entry, number of list entries, and the
-    /// tile's winding as described in the module documentation.
-    pub tiles: Vec<[u32; 4]>,
-    /// Quads as `[x0, x1, row, tile]` in tiles of their level, where `tile` is the record of
-    /// the tile at `x0`, or [`QUAD_FILL`]. The records of a quad's tiles are consecutive.
+    /// Quads as `[x & 0xffff | width << 16, row & 0xffff | winding << 16, runs, number of
+    /// runs]`, with `x`, `width` and `row` in tiles of their level. See [`quad`]. `runs` is the
+    /// index of the first run in [`Self::lists`], or for a single run, the run itself. A
+    /// fragment starts from the winding and adds the contributions of the curves of the runs.
     pub quads: Vec<i32>,
-    /// The quads of each level. Level `k` has tiles of `TILE << k` reference pixels and serves
-    /// zoom factors down to `1 / (1 << k)`. The last level is the single tile with all curves,
-    /// whose quad `[0, 1, 0, tile]` stands for the whole artifact.
+    /// The levels, from the one for the largest zoom factors to the one for the smallest.
     pub levels: Vec<Level>,
 }
 
+/// A quad that covers the tiles `x..x + width` of `row`, for [`Index::quads`].
+///
+/// Tiles left of and above the artifact have negative coordinates.
+pub fn quad(x: i32, width: i32, row: i32, winding: i32, runs: u32, run_count: usize) -> [i32; 4] {
+    let signed = i32::from(i16::MIN)..=i32::from(i16::MAX);
+    debug_assert!(
+        signed.contains(&x) && signed.contains(&row) && (0..=i32::from(i16::MAX)).contains(&width),
+        "tile coordinates fit in 16 bits"
+    );
+    let winding = winding.clamp(*signed.start(), *signed.end());
+    [
+        (x & 0xffff) | (width << 16),
+        (row & 0xffff) | (winding << 16),
+        runs as i32,
+        run_count as i32,
+    ]
+}
+
+/// `[x, width, row, winding]` of a quad made by [`quad`].
+pub fn unpack_quad(quad: [i32; 4]) -> [i32; 4] {
+    [
+        (quad[0] << 16) >> 16,
+        quad[0] >> 16,
+        (quad[1] << 16) >> 16,
+        quad[1] >> 16,
+    ]
+}
+
 impl Index {
-    /// Build the index of `curves` for an artifact of `width` by `height` reference pixels.
-    pub fn build(curves: &[Curve], fill_rule: Fill, width: f64, height: f64) -> Self {
+    /// Build the index of `curves`, whose records have the indices `records`, for an artifact
+    /// of `width` by `height` reference pixels.
+    pub fn build(
+        curves: &[Curve],
+        records: &[u32],
+        fill_rule: Fill,
+        width: f64,
+        height: f64,
+        options: IndexOptions,
+    ) -> Self {
         let mut index = Self::default();
         let extent = width.max(height);
-        let mut level = 0;
+        let mut tile = options.finest_tile;
         loop {
-            index.push_level(curves, fill_rule, level);
-            level += 1;
-            if extent / f64::from(1_u32 << level) <= WHOLE_EXTENT {
+            let min_zoom = options.tile_pixels / tile;
+            index.push_level(curves, records, fill_rule, tile, min_zoom);
+            if extent * min_zoom <= WHOLE_EXTENT {
                 break;
             }
+            tile *= options.ratio;
         }
 
-        let tile = index.tiles.len();
-        index
-            .tiles
-            .push([index.lists.len() as u32, curves.len() as u32, 0, 0]);
-        index.lists.extend(0..curves.len() as u32);
+        let all: Vec<u32> = (0..curves.len() as u32).collect();
+        let (runs, run_count) = index.push_runs(&all, records);
         index.levels.push(Level {
             first_quad: (index.quads.len() / 4) as u32,
             band_quads: 1,
             fill_quads: 0,
+            tile: 0.,
+            min_zoom: 0.,
         });
-        index.quads.extend([0, 1, 0, tile as i32]);
+        index.quads.extend(quad(0, 1, 0, 0, runs, run_count));
         index
     }
 
-    fn push_level(&mut self, curves: &[Curve], fill_rule: Fill, level: u32) {
-        let size = f64::from(u32::from(TILE) << level);
-        let margin = MARGIN * f64::from(1_u32 << level);
+    /// Append the runs of `curves`, which are indices of curves in ascending order. Returns the
+    /// last two values of the quad of a tile with these curves.
+    fn push_runs(&mut self, curves: &[u32], records: &[u32]) -> (u32, usize) {
+        let first_run = self.lists.len();
+        let mut i = 0;
+        while i < curves.len() {
+            let first = records[curves[i] as usize];
+            let mut count = 1;
+            while count < MAX_RUN
+                && curves
+                    .get(i + count as usize)
+                    .is_some_and(|&curve| records[curve as usize] == first + count)
+            {
+                count += 1;
+            }
+            self.lists.push(first | ((count - 1) << 24));
+            i += count as usize;
+        }
+        match self.lists.len() - first_run {
+            1 => (self.lists.pop().unwrap(), 1),
+            run_count => (first_run as u32, run_count),
+        }
+    }
+
+    fn push_level(
+        &mut self,
+        curves: &[Curve],
+        records: &[u32],
+        fill_rule: Fill,
+        size: f64,
+        min_zoom: f64,
+    ) {
+        let margin = MARGIN / min_zoom;
         let tile_of = |v: f64| (v / size).floor() as i32;
 
         // (row, column, curve) for every tile whose surroundings a curve's hull intersects.
@@ -366,6 +574,7 @@ impl Index {
 
         let first_quad = self.quads.len() / 4;
         let mut fill_quads = Vec::new();
+        let mut tile_curves = Vec::new();
         let mut i = 0;
         while i < entries.len() {
             let row = entries[i].0;
@@ -374,11 +583,11 @@ impl Index {
             while i < entries.len() && entries[i].0 == row {
                 let col = entries[i].1;
                 let left = f64::from(col) * size;
-                let first_entry = self.lists.len();
                 let mut winding = winding_above(col, middle);
+                tile_curves.clear();
                 while i < entries.len() && (entries[i].0, entries[i].1) == (row, col) {
                     let curve = entries[i].2;
-                    self.lists.push(curve);
+                    tile_curves.push(curve);
                     if let Some((y, sign)) = curves[curve as usize].chord_crossing(left)
                         && y < middle
                     {
@@ -386,26 +595,20 @@ impl Index {
                     }
                     i += 1;
                 }
-                let tile = self.tiles.len();
-                self.tiles.push([
-                    first_entry as u32,
-                    (self.lists.len() - first_entry) as u32,
-                    winding as u32,
-                    0,
-                ]);
-                if previous == Some(col - 1) {
-                    let quad = self.quads.len() - 4;
-                    self.quads[quad + 1] = col + 1;
-                } else {
-                    // No curve comes near the tiles in between, so they are all inside the path
-                    // or all outside.
-                    if let Some(previous) = previous
-                        && is_filled(winding_above(previous + 1, middle), fill_rule)
-                    {
-                        fill_quads.extend([previous + 1, col, row, QUAD_FILL]);
+                // No curve comes near the tiles in between, so they are all inside the path or
+                // all outside.
+                if let Some(previous) = previous
+                    && previous + 1 < col
+                {
+                    let between = winding_above(previous + 1, middle);
+                    if is_filled(between, fill_rule) {
+                        let width = col - previous - 1;
+                        fill_quads.extend(quad(previous + 1, width, row, between, 0, 0));
                     }
-                    self.quads.extend([col, col + 1, row, tile as i32]);
                 }
+                let (runs, run_count) = self.push_runs(&tile_curves, records);
+                self.quads
+                    .extend(quad(col, 1, row, winding, runs, run_count));
                 previous = Some(col);
             }
         }
@@ -414,21 +617,21 @@ impl Index {
             first_quad: first_quad as u32,
             band_quads: band_quads as u32,
             fill_quads: (fill_quads.len() / 4) as u32,
+            tile: size,
+            min_zoom,
         });
         self.quads.extend(fill_quads);
     }
 }
 
-/// The level to draw at `zoom` screen pixels per reference pixel, out of `levels` levels.
+/// The level to draw at `zoom` screen pixels per reference pixel.
 ///
 /// `web/renderer.js` has the same rule.
-pub fn level_for(zoom: f64, levels: usize) -> usize {
-    let level = if zoom >= 1. {
-        0.
-    } else {
-        (-zoom.log2() - 1e-9).ceil()
-    };
-    (level as usize).min(levels - 1)
+pub fn level_for(levels: &[Level], zoom: f64) -> usize {
+    levels
+        .iter()
+        .position(|level| zoom >= level.min_zoom)
+        .unwrap_or(levels.len() - 1)
 }
 
 /// A chord crossing the left edge of a tile column.
@@ -471,4 +674,129 @@ fn hull_x_range(points: [kurbo::Point; 4], top: f64, bottom: f64) -> Option<(f64
         }
     }
     range
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A closed curved shape and a triangle, as two subpaths.
+    fn sample() -> Vec<Curve> {
+        let mut path = BezPath::new();
+        path.move_to((10., 12.));
+        path.curve_to((70., -90.), (-40., 160.), (90., 14.));
+        path.quad_to((60., 80.), (20., 70.));
+        path.close_path();
+        path.move_to((120., 20.));
+        path.line_to((180., 90.));
+        path.line_to((110., 70.));
+        path.close_path();
+        let mut curves = Vec::new();
+        collect(&path, &mut curves);
+        curves
+    }
+
+    #[test]
+    fn curves_are_split_until_their_deviations_fit() {
+        let curves = sample();
+        // The first cubic alone bends far more than `MAX_BEND`.
+        assert!(curves.len() > 20, "{} curves", curves.len());
+        let limit = (MAX_BEND.sqrt() * SQRT_BEND_SCALE).ceil() as u32 + 1;
+        for curve in &curves {
+            assert!(curve.sqrt_bend() <= limit, "{curve:?}");
+            for d in [curve.d1, curve.d2].as_flattened() {
+                assert!(f64::from(d.abs()) < MAX_DEVIATION, "{curve:?}");
+            }
+            let line = curve.d1 == [0; 2] && curve.d2 == [0; 2];
+            assert_eq!(curve.sqrt_bend() == 0, line, "{curve:?}");
+        }
+    }
+
+    #[test]
+    fn records_hold_the_curves() {
+        let curves = sample();
+        let (words, indices) = records(&curves);
+        let records = words.as_chunks::<4>().0;
+        // One more record per subpath, for its first point.
+        assert_eq!(records.len(), curves.len() + 2);
+        let point = |record: [u32; 4]| [f32::from_bits(record[0]), f32::from_bits(record[1])];
+        for (curve, &index) in curves.iter().zip(&indices) {
+            let record = records[index as usize];
+            assert_eq!(point(records[index as usize - 1]), curve.p0);
+            assert_eq!(point(record), curve.p3);
+            assert_eq!(
+                unpack_record(record[2], record[3]),
+                (curve.d1, curve.d2, curve.sqrt_bend())
+            );
+        }
+    }
+
+    #[test]
+    fn quads_hold_negative_tiles_and_windings() {
+        let packed = quad(-1, 3, -2, -5, 77, 2);
+        assert_eq!(unpack_quad(packed), [-1, 3, -2, -5]);
+        assert_eq!(packed[2..], [77, 2]);
+        assert_eq!(unpack_quad(quad(40, 1, 7, 2, 0, 0)), [40, 1, 7, 2]);
+    }
+
+    #[test]
+    fn a_single_run_is_stored_in_its_quad() {
+        let curves = sample();
+        let (words, indices) = records(&curves);
+        let options = IndexOptions::default();
+        let index = Index::build(&curves, &indices, Fill::NonZero, 200., 120., options);
+        let mut listed = 0;
+        let mut single = 0;
+        for level in &index.levels {
+            let first = level.first_quad as usize;
+            let quads = &index.quads.as_chunks::<4>().0[first..][..level.band_quads as usize];
+            for quad in quads {
+                let runs = match quad[3] {
+                    1 => {
+                        single += 1;
+                        vec![quad[2] as u32]
+                    }
+                    count => {
+                        // The lists are in the order of the quads.
+                        assert_eq!(quad[2], listed);
+                        listed += count;
+                        index.lists[quad[2] as usize..][..count as usize].to_vec()
+                    }
+                };
+                assert!(!runs.is_empty());
+                for run in runs {
+                    let (first, count) = (run & 0xff_ffff, (run >> 24) + 1);
+                    // The record before a run has the point at which the run starts.
+                    assert!(first >= 1 && ((first + count) as usize) <= words.len() / 4);
+                    assert!(indices.contains(&first));
+                }
+            }
+        }
+        assert_eq!(listed as usize, index.lists.len());
+        assert!(single > 0 && listed > 0);
+        // The last level has the whole path in one tile: both subpaths, each as one run.
+        let whole =
+            index.quads.as_chunks::<4>().0[index.levels.last().unwrap().first_quad as usize];
+        assert_eq!(whole[3], 2);
+    }
+
+    #[test]
+    fn levels_follow_the_zoom() {
+        let curves = sample();
+        let (_, indices) = records(&curves);
+        let options = IndexOptions {
+            finest_tile: 2.,
+            ratio: 4.,
+            tile_pixels: 4.,
+        };
+        let index = Index::build(&curves, &indices, Fill::NonZero, 200., 120., options);
+        let tiles: Vec<f64> = index.levels.iter().map(|level| level.tile).collect();
+        assert_eq!(tiles, [2., 8., 32., 128., 0.]);
+        // Tiles are at least `tile_pixels` large on screen, except those of the first level.
+        for (zoom, level) in [(64., 0), (2., 0), (1.9, 1), (0.5, 1), (0.49, 2), (0.04, 3)] {
+            assert_eq!(level_for(&index.levels, zoom), level, "zoom {zoom}");
+        }
+        // The whole path is a single tile once it is at most `WHOLE_EXTENT` pixels large.
+        assert_eq!(level_for(&index.levels, 0.03), 4);
+    }
 }

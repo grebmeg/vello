@@ -28,40 +28,41 @@ const DRAW = {
     alphas: 3,
     gridRows: 4,
     firstQuad: 5,
-    bandQuads: 6,
-    fillQuads: 7,
-    curves: 8,
-    lists: 9,
-    tiles: 10,
-    firstLevel: 11,
-    levels: 12,
-    width: 13,
-    height: 14,
-    scale: 15,
-    originX: 16,
-    originY: 17,
-    x: 18,
-    y: 19,
-    color: 20,
-    evenOdd: 24,
+    quads: 6,
+    curves: 7,
+    lists: 8,
+    firstLevel: 9,
+    levels: 10,
+    width: 11,
+    height: 12,
+    scale: 13,
+    originX: 14,
+    originY: 15,
+    x: 16,
+    y: 17,
+    color: 18,
+    evenOdd: 22,
 };
 
-// Side length of a tile of the strips, and of the finest level of the curve index, in reference
-// pixels.
+// Fields of a level entry. See `Scene::levels` in `src/scene.rs`.
+const LEVEL = {
+    firstQuad: 0,
+    quads: 1,
+    tile: 2,
+    minZoom: 3,
+};
+
+// Side length of a tile of the strips, in reference pixels.
 const TILE = 4;
 const QUAD_BYTES = 16;
 // Quads are drawn as two triangles each.
 const QUAD_VERTICES = 6;
-
-/**
- * The level of an artifact's curve index to draw at `zoom` screen pixels per reference pixel:
- * the one whose pixels are at most as large as screen pixels, or the last one, which has all
- * curves in one tile. `curves::level_for` in `src/curves.rs` has the same rule.
- */
-export function levelFor(zoom, levels) {
-    const level = zoom >= 1 ? 0 : Math.ceil(-Math.log2(zoom) - 1e-9);
-    return Math.min(level, levels - 1);
-}
+// See `curves::DEVIATION_SCALE` and `curves::SQRT_BEND_SCALE` in `src/curves.rs`.
+const DEVIATION_SCALE = 16384;
+const SQRT_BEND_SCALE = 200;
+// The scale of the count of band fragments in the first channel of the cost frame. See `COST_BAND`
+// in `shaders/cached.frag.glsl`.
+const COST_BAND = 4096;
 
 function compile(gl, type, source, defines) {
     const shader = gl.createShader(type);
@@ -318,7 +319,7 @@ export class Renderer {
         this.emptyArray = gl.createVertexArray();
 
         this.draws = new Float64Array(0);
-        this.levels = new Uint32Array(0);
+        this.levels = new Float64Array(0);
         gl.disable(gl.DEPTH_TEST);
         // Premultiplied source-over.
         gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -374,18 +375,19 @@ export class Renderer {
      * Draws the artifacts under `view`, which maps world coordinates to device pixels as
      * `p * view.scale + (view.x, view.y)`. Nothing is uploaded: the view only sets uniforms and
      * selects which of an artifact's quads are drawn. `tolerance` is how closely the `curves`
-     * strategy flattens curves, in device pixels.
+     * strategy flattens curves, in device pixels. Returns what `drawArtifacts` returns.
      */
     renderCached(view, strategy, tolerance, showQuads) {
         this.beginFrame(this.cached);
-        this.drawArtifacts(this.cachedPrograms[STRATEGIES.indexOf(strategy)], view, strategy, tolerance, showQuads);
+        const program = this.cachedPrograms[STRATEGIES.indexOf(strategy)];
+        return this.drawArtifacts(program, view, strategy, tolerance, showQuads);
     }
 
     /**
      * Draws the artifacts like `renderCached`, but counts the work of every fragment instead of
-     * computing its color. Returns the totals over the frame: fragments shaded, curves visited,
-     * line pieces integrated and texels fetched. Returns `null` where float render targets are
-     * not supported.
+     * computing its color. Returns the totals over the frame: fragments shaded, those of them
+     * that are not fully covered by their quad (`band`), curves visited, line pieces integrated
+     * and texels fetched. Returns `null` where float render targets are not supported.
      */
     renderCost(view, strategy, tolerance) {
         if (!this.cost) {
@@ -402,9 +404,11 @@ export class Renderer {
         this.drawArtifacts(this.costPrograms[STRATEGIES.indexOf(strategy)], view, strategy, tolerance, false);
         gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
         const pixels = this.cost.read(this.width, this.height);
-        const totals = { fragments: 0, curves: 0, pieces: 0, fetches: 0 };
+        const totals = { fragments: 0, band: 0, curves: 0, pieces: 0, fetches: 0 };
         for (let i = 0; i < pixels.length; i += 4) {
-            totals.fragments += pixels[i];
+            const band = Math.floor(pixels[i] / COST_BAND);
+            totals.band += band;
+            totals.fragments += pixels[i] - band * COST_BAND;
             totals.curves += pixels[i + 1];
             totals.pieces += pixels[i + 2];
             totals.fetches += pixels[i + 3];
@@ -412,6 +416,11 @@ export class Renderer {
         return totals;
     }
 
+    /**
+     * Draws the artifacts with a program of the cached renderer. Returns the number of quads
+     * drawn, and the smallest and largest size, in device pixels, of the tiles of the levels of
+     * the curve index that were drawn. Both are zero if no level with a tile grid was drawn.
+     */
     drawArtifacts({ program, uniforms }, view, strategy, tolerance, showQuads) {
         const gl = this.gl;
         gl.useProgram(program);
@@ -425,42 +434,53 @@ export class Renderer {
         gl.uniform1i(uniforms.u_show_quads, showQuads ? 1 : 0);
         gl.bindVertexArray(this.emptyArray);
 
+        const drawn = { quads: 0, minTile: 0, maxTile: 0 };
         const draws = this.draws;
         for (let i = 0; i < draws.length; i += this.drawStride) {
             // Reference space to device pixels.
             const zoom = view.scale / draws[i + DRAW.scale];
             let firstQuad = draws[i + DRAW.firstQuad];
-            let quads = draws[i + DRAW.bandQuads] + draws[i + DRAW.fillQuads];
+            let quads = draws[i + DRAW.quads];
             let tile = [TILE, TILE];
             let expand = 0;
             if (strategy === 'curves') {
-                const levels = draws[i + DRAW.levels];
-                const level = levelFor(zoom, levels);
-                const entry = (draws[i + DRAW.firstLevel] + level) * this.levelStride;
-                firstQuad = this.levels[entry];
-                quads = this.levels[entry + 1] + this.levels[entry + 2];
-                if (level === levels - 1) {
+                // The first level that may be drawn at this zoom, or the last one, which has all
+                // curves in one tile. `curves::level_for` in `src/curves.rs` has the same rule.
+                const first = draws[i + DRAW.firstLevel] * this.levelStride;
+                const last = first + (draws[i + DRAW.levels] - 1) * this.levelStride;
+                let level = first;
+                while (level < last && zoom < this.levels[level + LEVEL.minZoom]) {
+                    level += this.levelStride;
+                }
+                firstQuad = this.levels[level + LEVEL.firstQuad];
+                quads = this.levels[level + LEVEL.quads];
+                const size = this.levels[level + LEVEL.tile];
+                if (size === 0) {
                     // The single quad that stands for the whole artifact.
                     tile = [draws[i + DRAW.width], draws[i + DRAW.height]];
                     expand = 1;
                 } else {
-                    tile = [TILE * 2 ** level, TILE * 2 ** level];
+                    tile = [size, size];
+                    drawn.minTile = Math.min(drawn.minTile || Infinity, size * zoom);
+                    drawn.maxTile = Math.max(drawn.maxTile, size * zoom);
                 }
             }
             if (quads === 0) {
                 continue;
             }
+            drawn.quads += quads;
             const offsetX = view.x + view.scale * draws[i + DRAW.x] + zoom * draws[i + DRAW.originX];
             const offsetY = view.y + view.scale * draws[i + DRAW.y] + zoom * draws[i + DRAW.originY];
             gl.uniform1f(uniforms.u_zoom, zoom);
             // The same value as `curves::sqrt_detail` in `src/curves.rs`.
-            gl.uniform1f(uniforms.u_sqrt_detail, Math.sqrt(zoom / (4 * tolerance)));
+            gl.uniform1f(uniforms.u_sqrt_detail, Math.sqrt(zoom / (4 * tolerance)) / SQRT_BEND_SCALE);
+            gl.uniform1f(uniforms.u_deviation, zoom / DEVIATION_SCALE);
             gl.uniform2f(uniforms.u_offset, offsetX, offsetY);
             gl.uniform2f(uniforms.u_tile, tile[0], tile[1]);
             gl.uniform1f(uniforms.u_expand, expand);
             gl.uniform3i(uniforms.u_strips, draws[i + DRAW.rows], draws[i + DRAW.strips], draws[i + DRAW.alphas]);
             gl.uniform1i(uniforms.u_rows, draws[i + DRAW.gridRows]);
-            gl.uniform3i(uniforms.u_curves, draws[i + DRAW.curves], draws[i + DRAW.lists], draws[i + DRAW.tiles]);
+            gl.uniform2i(uniforms.u_curves, draws[i + DRAW.curves], draws[i + DRAW.lists]);
             gl.uniform4f(
                 uniforms.u_color,
                 draws[i + DRAW.color] / 255,
@@ -473,6 +493,7 @@ export class Renderer {
             gl.drawArrays(gl.TRIANGLES, 0, quads * QUAD_VERTICES);
         }
         gl.bindVertexArray(null);
+        return drawn;
     }
 
     /**

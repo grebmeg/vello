@@ -3,7 +3,7 @@
 
 import init, { Harness } from './pkg/strip_transform_harness.js';
 import { benchSummary, benchTables, runBenchmark } from './bench.js';
-import { COST_SCALE, Renderer, STRATEGIES, levelFor } from './renderer.js';
+import { COST_SCALE, Renderer, STRATEGIES } from './renderer.js';
 
 const MIN_VIEW_SCALE = 1 / 64;
 const MAX_VIEW_SCALE = 64;
@@ -208,10 +208,11 @@ function refreshObjects() {
         const details = document.createElement('small');
         details.textContent =
             `${plural(object.curves, 'curve')} · ${plural(object.levels, 'level')} · ` +
-            `${formatBytes(object.curveBytes + object.stripBytes)}`;
+            `${formatBytes(object.curveBytes + object.indexBytes + object.stripBytes)}`;
         details.title =
-            `${plural(object.paths, 'path')}. ${formatBytes(object.curveBytes)} for ${object.curves} curves and their ` +
-            `index (${object.tiles} tiles, ${object.listEntries} list entries, ${object.levels} levels). ` +
+            `${plural(object.paths, 'path')}. ${formatBytes(object.curveBytes)} for ${object.curves} curves and ` +
+            `${formatBytes(object.indexBytes)} for their index (${object.tiles} tiles with ${object.runs} runs of ` +
+            `curves, ${object.levels} levels). ` +
             `${formatBytes(object.stripBytes)} for ${object.strips} strips with ${formatBytes(object.alphaBytes)} ` +
             `of coverage, from ${object.lines} lines at ${formatScale(object.bakeScale)}×. ${object.quads} quads.`;
         const remove = document.createElement('button');
@@ -227,7 +228,7 @@ function refreshObjects() {
         item.addEventListener('click', () => select(object.id));
         list.append(item);
     }
-    const curveBytes = objects.reduce((sum, object) => sum + object.curveBytes, 0);
+    const curveBytes = objects.reduce((sum, object) => sum + object.curveBytes + object.indexBytes, 0);
     const stripBytes = objects.reduce((sum, object) => sum + object.stripBytes, 0);
     $('totals').textContent = objects.length
         ? `On the GPU: ${formatBytes(curveBytes)} of curves and their index, and ${formatBytes(stripBytes)} of ` +
@@ -352,7 +353,10 @@ function shownDisplay() {
 function renderFrame() {
     resize();
     const uploaded = renderer.syncScene(harness);
-    const drawCached = () => renderer.renderCached(state.view, state.strategy, state.tolerance, state.showQuads);
+    let drawn;
+    const drawCached = () => {
+        drawn = renderer.renderCached(state.view, state.strategy, state.tolerance, state.showQuads);
+    };
     const reference = renderer.generateStrips(harness, state.view, state.reference, state.tolerance);
     const drawStrips = () => renderer.drawStrips(reference.instances, reference.alphas);
     // Timing waits for the GPU, like the metrics do.
@@ -376,7 +380,7 @@ function renderFrame() {
         metrics = { max, mean, above1, above8, psnr };
     }
     present();
-    return { uploaded, reference, metrics, gpu, cost, zoom: state.view.scale / state.bakeScale };
+    return { uploaded, reference, metrics, gpu, cost, drawn, zoom: state.view.scale / state.bakeScale };
 }
 
 function present() {
@@ -442,15 +446,16 @@ function pollTimer() {
 }
 
 function updateStatus(frame) {
-    const { metrics, reference, uploaded, zoom, cost } = frame;
+    const { metrics, reference, uploaded, zoom, cost, drawn } = frame;
     recordTimings(frame.gpu);
     const costElement = $('status-cost');
     costElement.hidden = !cost;
     if (cost) {
         const each = (count) => (cost.fragments ? count / cost.fragments : 0).toFixed(1);
         costElement.innerHTML =
-            `<b>${(cost.fragments / 1e6).toFixed(2)} M</b> fragments, each: <b>${each(cost.curves)}</b> curves · ` +
-            `<b>${each(cost.pieces)}</b> pieces · <b>${each(cost.fetches)}</b> texels`;
+            `<b>${(cost.fragments / 1e6).toFixed(2)} M</b> fragments (<b>${(cost.band / 1e6).toFixed(2)} M</b> in tiles ` +
+            `with curves), each: <b>${each(cost.curves)}</b> curves · <b>${each(cost.pieces)}</b> pieces · ` +
+            `<b>${each(cost.fetches)}</b> texels`;
     }
     const error = $('status-error');
     if (metrics) {
@@ -464,8 +469,14 @@ function updateStatus(frame) {
         error.textContent = state.metrics ? 'metrics paused by the quads overlay' : 'metrics off';
         $('status-pixels').textContent = '';
     }
-    const level = state.strategy === 'curves' ? ` · level <b>${levelFor(zoom, Infinity)}</b>` : '';
-    $('status-zoom').innerHTML = `zoom <b>${formatScale(zoom)}×</b>${level}`;
+    // The size in device pixels of the tiles of the curve index that the frame was drawn with.
+    let tiles = '';
+    if (state.strategy === 'curves' && drawn.maxTile > 0) {
+        const size = (pixels) => pixels.toFixed(pixels < 10 ? 1 : 0).replace(/\.0$/, '');
+        const range = drawn.minTile === drawn.maxTile ? size(drawn.minTile) : `${size(drawn.minTile)}–${size(drawn.maxTile)}`;
+        tiles = ` · tiles of <b>${range} px</b>`;
+    }
+    $('status-zoom').innerHTML = `zoom <b>${formatScale(zoom)}×</b>${tiles} · <b>${drawn.quads}</b> quads`;
     totals.cachedBytes += uploaded;
     totals.cachedUploads += uploaded > 0 ? 1 : 0;
     totals.referenceBytes += reference.bytes;

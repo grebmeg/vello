@@ -19,20 +19,21 @@
 //!
 //! # Data layout
 //!
-//! [`Artifact::data`] is a sequence of texels of four `u32` words, in six sections whose offsets
+//! [`Artifact::data`] is a sequence of texels of four `u32` words, in five sections whose offsets
 //! are in [`Artifact::sections`]. All indices are relative to the start of their section.
 //!
-//! | Section | One texel per      | Words                                                        |
-//! | ------- | ------------------ | ------------------------------------------------------------ |
-//! | rows    | tile row           | first strip, strip count                                     |
-//! | strips  | strip              | `x0 \| tile count << 16`, alpha column, unused, winding      |
-//! | alphas  | 4 pixel columns    | one column per word, one byte per pixel row, as in Vello GPU |
-//! | curves  | a third of a curve | `p0.x, p0.y, p1.x, p1.y`, then `p2` and `p3`, then `sqrt_bend` |
-//! | lists   | 4 list entries     | one curve index per word                                     |
-//! | tiles   | indexed tile       | first list entry, list entry count, winding                  |
+//! | Section | One texel per   | Words                                                        |
+//! | ------- | --------------- | ------------------------------------------------------------ |
+//! | rows    | tile row        | first strip, strip count                                     |
+//! | strips  | strip           | `x0 \| tile count << 16`, alpha column, unused, winding      |
+//! | alphas  | 4 pixel columns | one column per word, one byte per pixel row, as in Vello GPU |
+//! | curves  | curve record    | end point, two deviations and bend; see [`curves::records`]  |
+//! | lists   | 4 runs          | one run of curve records per word; see [`Index::lists`]      |
 //!
-//! Curve coordinates are `f32` bits. The winding of a strip record is the winding number of the
-//! gap to its left. The winding to the right of the last strip of a row is zero.
+//! The winding of a strip record is the winding number of the gap to its left. The winding to
+//! the right of the last strip of a row is zero.
+//!
+//! [`Artifact::quads`] is the other part of what is uploaded: one texel per quad.
 
 use vello_common::flatten::Line;
 use vello_common::geometry::RectU16;
@@ -41,7 +42,7 @@ use vello_common::peniko::Fill;
 use vello_common::strip::visit_strip_fill_segments;
 use vello_common::tile::Tile;
 
-use crate::curves::{self, Curve, Index, Level};
+use crate::curves::{self, Curve, Index, IndexOptions, Level, quad};
 use crate::raster::{Rasterizer, fill_rule};
 use crate::shapes::PathItem;
 
@@ -56,9 +57,10 @@ const _: () = assert!(
 pub const MAX_SIZE: u16 = 16384;
 
 /// Last value of a strip quad whose fragments sample coverage.
-pub const QUAD_BAND: i32 = 0;
-/// Last value of a quad whose fragments are fully covered.
-pub const QUAD_FILL: i32 = -1;
+pub const QUAD_BAND: i32 = 1;
+/// Last value of a quad whose fragments are fully covered. For the quads of the curve index,
+/// this is their number of runs.
+pub const QUAD_FILL: i32 = 0;
 
 /// Texel offsets of the sections of [`Artifact::data`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -69,12 +71,10 @@ pub struct Sections {
     pub strips: u32,
     /// Start of the packed alpha columns.
     pub alphas: u32,
-    /// Start of the curves.
+    /// Start of the curve records.
     pub curves: u32,
-    /// Start of the curve lists.
+    /// Start of the lists of runs.
     pub lists: u32,
-    /// Start of the tile records.
-    pub tiles: u32,
     /// Total number of texels.
     pub end: u32,
 }
@@ -94,16 +94,19 @@ pub struct Stats {
     pub fill_quads: u32,
     /// Number of curves.
     pub curves: u32,
-    /// Number of tile records of the curve index, over all levels.
+    /// Number of tiles with curves, over all levels of the curve index.
     pub tiles: u32,
-    /// Number of list entries of the curve index, over all levels.
-    pub list_entries: u32,
+    /// Number of runs in the lists of the curve index, over all levels. The runs of tiles with
+    /// a single run are not in a list.
+    pub runs: u32,
     /// Number of levels of the curve index.
     pub levels: u32,
-    /// Number of bytes of [`Artifact::data`] taken by the strips and their coverage.
+    /// Number of bytes uploaded for the strips: their rows, coverage and quads.
     pub strip_bytes: u32,
-    /// Number of bytes of [`Artifact::data`] taken by the curves and their index.
+    /// Number of bytes uploaded for the curve records.
     pub curve_bytes: u32,
+    /// Number of bytes uploaded for the curve index: its lists and quads.
+    pub index_bytes: u32,
 }
 
 /// A path baked for rendering under any translation and scale.
@@ -123,10 +126,11 @@ pub struct Artifact {
     pub data: Vec<u32>,
     /// Section offsets into [`Self::data`], in texels.
     pub sections: Sections,
-    /// The quads of the strips as `[x0, x1, row, kind]` in tiles, band quads first, followed
-    /// by the quads of the curve index. See [`Index::quads`].
+    /// The quads of the strips, band quads first, followed by the quads of the curve index.
+    /// Both are as [`Index::quads`] describes. A strip quad has no winding or runs: its last
+    /// value is [`QUAD_BAND`] or [`QUAD_FILL`].
     pub quads: Vec<i32>,
-    /// The quads of each level of the curve index, as ranges of [`Self::quads`].
+    /// The levels of the curve index, with their quads as ranges of [`Self::quads`].
     pub levels: Vec<Level>,
     /// The path as flattened for the strips, in reference space.
     pub lines: Vec<Line>,
@@ -140,7 +144,12 @@ impl Artifact {
     /// Bake `item` at `scale` reference pixels per object-local unit.
     ///
     /// The scale is reduced if the artifact would otherwise exceed [`MAX_SIZE`].
-    pub fn bake(raster: &mut Rasterizer, item: &PathItem, scale: f64) -> Self {
+    pub fn bake(
+        raster: &mut Rasterizer,
+        item: &PathItem,
+        scale: f64,
+        options: IndexOptions,
+    ) -> Self {
         let bbox = raster.bounding_box(item);
         let tile = f64::from(TILE);
         // Leave one tile on each side for the band quads, and one more for rounding.
@@ -167,7 +176,8 @@ impl Artifact {
         raster.flatten(item, transform, cols * TILE, rows * TILE, &mut lines);
         let mut curves = Vec::new();
         curves::collect(&raster.outline(item, transform), &mut curves);
-        let mut artifact = Self::assemble(raster, lines, curves, fill_rule(item), cols, rows);
+        let rule = fill_rule(item);
+        let mut artifact = Self::assemble(raster, lines, curves, rule, cols, rows, options);
         artifact.scale = scale;
         artifact.origin = origin;
         artifact
@@ -184,6 +194,7 @@ impl Artifact {
         fill_rule: Fill,
         cols: u16,
         rows: u16,
+        options: IndexOptions,
     ) -> Self {
         let mut alphas = Vec::new();
         raster.make_strips(&lines, fill_rule, cols * TILE, rows * TILE, &mut alphas);
@@ -238,11 +249,14 @@ impl Artifact {
 
         let (mut quads, band_quads) = build_quads(&strips, fill_rule, cols, rows);
         let strip_quads = (quads.len() / 4) as u32;
+        let (records, record_indices) = curves::records(&curves);
         let index = Index::build(
             &curves,
+            &record_indices,
             fill_rule,
             f64::from(cols * TILE),
             f64::from(rows * TILE),
+            options,
         );
         quads.extend(&index.quads);
         let levels = index
@@ -263,9 +277,8 @@ impl Artifact {
         };
         sections.alphas = sections.strips + strips.len() as u32;
         sections.curves = sections.alphas + alpha_texels;
-        sections.lists = sections.curves + 3 * curves.len() as u32;
-        sections.tiles = sections.lists + index.lists.len().div_ceil(4) as u32;
-        sections.end = sections.tiles + index.tiles.len() as u32;
+        sections.lists = sections.curves + (records.len() / 4) as u32;
+        sections.end = sections.lists + index.lists.len().div_ceil(4) as u32;
 
         let mut data = Vec::with_capacity(sections.end as usize * 4);
         let mut strip_idx = 0;
@@ -292,26 +305,9 @@ impl Artifact {
                 .map(|column| u32::from_le_bytes(*column)),
         );
         data.resize(sections.curves as usize * 4, 0);
-        for curve in &curves {
-            let words = [
-                curve.p0[0],
-                curve.p0[1],
-                curve.p1[0],
-                curve.p1[1],
-                curve.p2[0],
-                curve.p2[1],
-                curve.p3[0],
-                curve.p3[1],
-                curve.sqrt_bend,
-                0.,
-                0.,
-                0.,
-            ];
-            data.extend(words.map(f32::to_bits));
-        }
+        data.extend(&records);
         data.extend(&index.lists);
-        data.resize(sections.tiles as usize * 4, 0);
-        data.extend(index.tiles.iter().flatten());
+        data.resize(sections.end as usize * 4, 0);
         debug_assert_eq!(
             data.len(),
             sections.end as usize * 4,
@@ -325,11 +321,12 @@ impl Artifact {
             band_quads,
             fill_quads: strip_quads - band_quads,
             curves: curves.len() as u32,
-            tiles: index.tiles.len() as u32,
-            list_entries: index.lists.len() as u32,
+            tiles: index.levels.iter().map(|level| level.band_quads).sum(),
+            runs: index.lists.len() as u32,
             levels: index.levels.len() as u32,
-            strip_bytes: sections.curves * 16,
-            curve_bytes: (sections.end - sections.curves) * 16,
+            strip_bytes: (sections.curves + strip_quads) * 16,
+            curve_bytes: (sections.lists - sections.curves) * 16,
+            index_bytes: (sections.end - sections.lists) * 16 + (index.quads.len() * 4) as u32,
         };
         Self {
             scale: 1.,
@@ -349,16 +346,16 @@ impl Artifact {
 
     /// The level of the curve index to draw at `zoom` screen pixels per reference pixel.
     pub fn level_for(&self, zoom: f64) -> usize {
-        curves::level_for(zoom, self.levels.len())
+        curves::level_for(&self.levels, zoom)
     }
 
     /// The width and height of the tiles of `level` of the curve index, in reference pixels.
     pub fn tile_size(&self, level: usize) -> [f64; 2] {
-        if level + 1 == self.levels.len() {
+        let tile = self.levels[level].tile;
+        if tile == 0. {
             [f64::from(self.cols * TILE), f64::from(self.rows * TILE)]
         } else {
-            let size = f64::from(u32::from(TILE) << level);
-            [size, size]
+            [tile, tile]
         }
     }
 }
@@ -433,6 +430,12 @@ pub(crate) fn is_filled(winding: i32, fill_rule: Fill) -> bool {
     }
 }
 
+/// A quad over the tiles `x0..x1` of `row` of the strips.
+fn strip_quad(x0: u16, x1: u16, row: u16, kind: i32) -> [i32; 4] {
+    let [x, row, _, _] = quad(i32::from(x0), i32::from(x1 - x0), i32::from(row), 0, 0, 0);
+    [x, row, 0, kind]
+}
+
 /// Partition the area affected by the strips into band and fill quads.
 ///
 /// Returns the quads and the number of band quads.
@@ -493,7 +496,7 @@ fn build_quads(strips: &[StripRecord], fill_rule: Fill, cols: u16, rows: u16) ->
         }
         band.truncate(merged);
         for &(x0, x1) in &band {
-            band_quads.extend([i32::from(x0), i32::from(x1), i32::from(row), QUAD_BAND]);
+            band_quads.extend(strip_quad(x0, x1, row, QUAD_BAND));
         }
 
         // Fill quads are the filled gaps of this row minus the band.
@@ -510,16 +513,11 @@ fn build_quads(strips: &[StripRecord], fill_rule: Fill, cols: u16, rows: u16) ->
                     Some(&(band_x0, band_x1)) if band_x0 <= x => x = band_x1,
                     Some(&(band_x0, _)) => {
                         let x1 = band_x0.min(gap_end);
-                        fill_quads.extend([i32::from(x), i32::from(x1), i32::from(row), QUAD_FILL]);
+                        fill_quads.extend(strip_quad(x, x1, row, QUAD_FILL));
                         x = x1;
                     }
                     None => {
-                        fill_quads.extend([
-                            i32::from(x),
-                            i32::from(gap_end),
-                            i32::from(row),
-                            QUAD_FILL,
-                        ]);
+                        fill_quads.extend(strip_quad(x, gap_end, row, QUAD_FILL));
                         x = gap_end;
                     }
                 }

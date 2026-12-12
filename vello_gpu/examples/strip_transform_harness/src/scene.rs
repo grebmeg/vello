@@ -8,7 +8,7 @@ use core::fmt::Write as _;
 use vello_common::kurbo::{Affine, Rect};
 
 use crate::artifact::{Artifact, Stats, TILE};
-use crate::curves;
+use crate::curves::{self, IndexOptions};
 use crate::raster::{Rasterizer, fill_rule};
 use crate::reference::Reference;
 use crate::shapes::{self, PathItem, ShapeDef, Style};
@@ -18,10 +18,10 @@ pub const DATA_WIDTH: usize = 1024;
 const ROW_WORDS: usize = DATA_WIDTH * 4;
 
 /// Number of values per entry of [`Scene::draws`].
-pub const DRAW_STRIDE: usize = 25;
+pub const DRAW_STRIDE: usize = 23;
 
 /// Number of values per entry of [`Scene::levels`].
-pub const LEVEL_STRIDE: usize = 3;
+pub const LEVEL_STRIDE: usize = 4;
 
 /// What the reference renderer rasterizes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +59,8 @@ pub struct Scene {
     raster: Rasterizer,
     objects: Vec<Object>,
     next_id: u32,
+    /// The tile grids of the curve index of every artifact.
+    index_options: IndexOptions,
     /// The texels of all artifacts, four words each, in object order.
     heap: Vec<u32>,
     /// The first texel of the heap and the first quad that changed since the last upload.
@@ -67,14 +69,14 @@ pub struct Scene {
     quads: Vec<i32>,
     /// One entry of [`DRAW_STRIDE`] values per artifact, in painter's order:
     /// object id; the rows, strips and alphas sections as absolute texel indices; grid rows;
-    /// first quad, band quad count and fill quad count of the strips; the curves, lists and
-    /// tiles sections; first level and level count; width and height in reference pixels; bake
-    /// scale; origin x and y; object x and y; premultiplied RGBA8 color; and whether the fill
-    /// rule is even-odd.
+    /// first quad and quad count of the strips; the curves and lists sections; first level and
+    /// level count; width and height in reference pixels; bake scale; origin x and y; object x
+    /// and y; premultiplied RGBA8 color; and whether the fill rule is even-odd.
     draws: Vec<f64>,
     /// One entry of [`LEVEL_STRIDE`] values per level of every artifact's curve index: first
-    /// quad, band quad count and fill quad count.
-    levels: Vec<u32>,
+    /// quad, quad count, tile size in reference pixels (zero for the level whose single tile is
+    /// the whole artifact), and the smallest zoom factor to draw the level at.
+    levels: Vec<f64>,
     reference: Reference,
 }
 
@@ -111,7 +113,7 @@ impl Scene {
         let center = bbox.center();
         let artifacts = items
             .iter()
-            .map(|item| Artifact::bake(&mut self.raster, item, bake_scale))
+            .map(|item| Artifact::bake(&mut self.raster, item, bake_scale, self.index_options))
             .collect();
         let id = self.next_id;
         self.next_id += 1;
@@ -126,6 +128,22 @@ impl Scene {
         });
         self.rebuild(self.objects.len() - 1);
         Some(id)
+    }
+
+    /// Set the tile grids of the curve index, and bake all objects again with them.
+    pub fn set_index_options(&mut self, options: IndexOptions) {
+        self.index_options = options;
+        for object in &mut self.objects {
+            for (item, artifact) in object.items.iter().zip(&mut object.artifacts) {
+                *artifact = Artifact::bake(&mut self.raster, item, artifact.scale, options);
+            }
+        }
+        self.rebuild(0);
+    }
+
+    /// The tile grids of the curve index.
+    pub fn index_options(&self) -> IndexOptions {
+        self.index_options
     }
 
     /// Remove an object.
@@ -205,11 +223,9 @@ impl Scene {
                     f64::from(base + sections.alphas),
                     f64::from(artifact.rows),
                     f64::from(first_quad),
-                    f64::from(stats.band_quads),
-                    f64::from(stats.fill_quads),
+                    f64::from(stats.band_quads + stats.fill_quads),
                     f64::from(base + sections.curves),
                     f64::from(base + sections.lists),
-                    f64::from(base + sections.tiles),
                     (self.levels.len() / LEVEL_STRIDE) as f64,
                     artifact.levels.len() as f64,
                     f64::from(artifact.cols * TILE),
@@ -227,9 +243,10 @@ impl Scene {
                 ]);
                 for level in &artifact.levels {
                     self.levels.extend([
-                        first_quad + level.first_quad,
-                        level.band_quads,
-                        level.fill_quads,
+                        f64::from(first_quad + level.first_quad),
+                        f64::from(level.band_quads + level.fill_quads),
+                        level.tile,
+                        level.min_zoom,
                     ]);
                 }
                 base += sections.end;
@@ -266,7 +283,7 @@ impl Scene {
     }
 
     /// The levels of all artifacts. See [`LEVEL_STRIDE`].
-    pub fn levels(&self) -> &[u32] {
+    pub fn levels(&self) -> &[f64] {
         &self.levels
     }
 
@@ -340,17 +357,14 @@ impl Scene {
     }
 
     /// The number of bytes the page uploads once for the objects, as a JSON object: `curves`
-    /// and `index` (lists, tile records and quads) for the curves strategy, and `strips` (strips,
-    /// their coverage and quads) for the alpha strategies.
+    /// and `index` for the curves strategy, and `strips` for the alpha strategies. See
+    /// [`Stats`].
     pub fn memory_json(&self) -> String {
         let (mut curves, mut index, mut strips) = (0, 0, 0);
         for artifact in self.objects.iter().flat_map(|object| &object.artifacts) {
-            let sections = artifact.sections;
-            let strip_quads = artifact.stats.band_quads + artifact.stats.fill_quads;
-            let curve_quads = (artifact.quads.len() / 4) as u32 - strip_quads;
-            curves += (sections.lists - sections.curves) * 16;
-            index += (sections.end - sections.lists) * 16 + curve_quads * 16;
-            strips += sections.curves * 16 + strip_quads * 16;
+            curves += artifact.stats.curve_bytes;
+            index += artifact.stats.index_bytes;
+            strips += artifact.stats.strip_bytes;
         }
         format!(r#"{{"curves":{curves},"index":{index},"strips":{strips}}}"#)
     }
@@ -369,10 +383,11 @@ impl Scene {
                 stats.alpha_bytes += s.alpha_bytes;
                 stats.curves += s.curves;
                 stats.tiles += s.tiles;
-                stats.list_entries += s.list_entries;
+                stats.runs += s.runs;
                 stats.levels = stats.levels.max(s.levels);
                 stats.strip_bytes += s.strip_bytes;
                 stats.curve_bytes += s.curve_bytes;
+                stats.index_bytes += s.index_bytes;
                 quads += artifact.quads.len() / 4;
                 scale = scale.max(artifact.scale);
             }
@@ -383,7 +398,7 @@ impl Scene {
             }
             write!(
                 json,
-                r#"{{"id":{},"shape":"{}","name":"{}","x":{x},"y":{y},"bbox":[{},{},{},{}],"paths":{},"bakeScale":{scale},"lines":{},"strips":{},"alphaBytes":{},"stripBytes":{},"curves":{},"tiles":{},"listEntries":{},"levels":{},"curveBytes":{},"quads":{quads}}}"#,
+                r#"{{"id":{},"shape":"{}","name":"{}","x":{x},"y":{y},"bbox":[{},{},{},{}],"paths":{},"bakeScale":{scale},"lines":{},"strips":{},"alphaBytes":{},"stripBytes":{},"curves":{},"tiles":{},"runs":{},"levels":{},"curveBytes":{},"indexBytes":{},"quads":{quads}}}"#,
                 object.id,
                 object.shape.id,
                 object.shape.name,
@@ -398,9 +413,10 @@ impl Scene {
                 stats.strip_bytes,
                 stats.curves,
                 stats.tiles,
-                stats.list_entries,
+                stats.runs,
                 stats.levels,
                 stats.curve_bytes,
+                stats.index_bytes,
             )
             .expect("writing to a string cannot fail");
         }

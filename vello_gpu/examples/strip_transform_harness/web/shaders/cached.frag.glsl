@@ -18,15 +18,18 @@ uniform usampler2D u_data;
 uniform ivec3 u_strips;
 // Number of tile rows of the strips.
 uniform int u_rows;
-// Texel offsets of the artifact's curves, lists and tiles sections.
-uniform ivec3 u_curves;
+// Texel offsets of the artifact's curves and lists sections.
+uniform ivec2 u_curves;
 // Width of the tiles of the level being drawn, in reference pixels.
 uniform vec2 u_tile;
 // Reference space to screen pixels: `p * u_zoom + u_offset`.
 uniform vec2 u_offset;
 uniform float u_zoom;
-// Curves are flattened into `ceil(sqrt_bend * u_sqrt_detail)` pieces. See `curves::sqrt_detail`.
+// The number of pieces a curve is flattened into, per unit of the square root of its bend. See
+// `curves::sqrt_detail`.
 uniform float u_sqrt_detail;
+// Screen pixels per unit of a curve's deviations: `u_zoom / curves::DEVIATION_SCALE`.
+uniform float u_deviation;
 // Premultiplied color.
 uniform vec4 u_color;
 uniform bool u_even_odd;
@@ -37,11 +40,14 @@ flat in ivec4 v_quad;
 
 out vec4 o_color;
 
-const int QUAD_FILL = -1;
+// Last value of a quad whose fragments are fully covered: a quad of the curve index without
+// runs, or a fill quad of the strips.
+const int QUAD_FILL = 0;
 const int MAX_SUBDIVISIONS = 64;
 
 #ifdef COST
 // The work done for the fragment: curves visited, line pieces integrated, texels fetched.
+const float COST_BAND = 4096.0;
 vec3 cost = vec3(0.0);
 #define COUNT(field) cost.field += 1.0
 #else
@@ -140,49 +146,78 @@ float edge_area(vec2 a, vec2 b) {
     return dy * mean;
 }
 
+// The deviation in the low 28 bits of the third or fourth word of a curve record. See
+// `curves::records`.
+vec2 deviation(uint word) {
+    return vec2(ivec2(int(word << 18u) >> 18, int(word << 4u) >> 18));
+}
+
 // The area coverage of the pixel, computed from the curves of its tile. See `src/curves.rs`.
 float curves(vec2 center) {
-    int col = clamp(int(floor(center.x / u_tile.x)), v_quad.x, v_quad.y - 1);
-    uvec4 tile = texel(u_curves.z + v_quad.w + col - v_quad.x);
-    int first = int(tile.x);
-    int count = int(tile.y);
-    float left = float(col) * u_tile.x;
+    float left = float((v_quad.x << 16) >> 16) * u_tile.x;
     // The winding number integrated over the pixel.
-    float area = float(int(tile.z));
-    for (int i = 0; i < count; i++) {
-        COUNT(x);
-        int entry = first + i;
-        int curve = int(texel(u_curves.y + (entry >> 2))[entry & 3]);
-        vec4 a = uintBitsToFloat(texel(u_curves.x + 3 * curve));
-        vec4 b = uintBitsToFloat(texel(u_curves.x + 3 * curve + 1));
-        float sqrt_bend = uintBitsToFloat(texel(u_curves.x + 3 * curve + 2).x);
+    float area = float(v_quad.y >> 16);
+    // A single run is in the quad itself.
+    uvec4 runs = uvec4(v_quad.z);
+    int fetched = v_quad.w == 1 ? 0 : -1;
+    int entry = v_quad.w == 1 ? 0 : v_quad.z;
+    for (int end = entry + v_quad.w; entry < end; entry++) {
+        if ((entry >> 2) != fetched) {
+            fetched = entry >> 2;
+            runs = texel(u_curves.y + fetched);
+        }
+        uint run = runs[entry & 3];
+        int record = u_curves.x + int(run & 0xffffffu);
+        int last = record + int(run >> 24u);
+        vec2 reference = uintBitsToFloat(texel(record - 1).xy);
         // Screen pixels relative to the pixel, which is the unit square.
-        vec2 p0 = (a.xy - center) * u_zoom + 0.5;
-        vec2 p1 = (a.zw - center) * u_zoom + 0.5;
-        vec2 p2 = (b.xy - center) * u_zoom + 0.5;
-        vec2 p3 = (b.zw - center) * u_zoom + 0.5;
-        // Compared in reference space, where both sides are exact.
-        if (b.z > left) {
-            area += clamp(p3.y, 0.0, 1.0) - 1.0;
+        vec2 p0 = (reference - center) * u_zoom + 0.5;
+        float y0 = clamp(p0.y, 0.0, 1.0);
+        // Compared in reference space, where both sides are exact. The curves of a run share
+        // their end points, so only the first and the last point of the run count.
+        if (reference.x > left) {
+            area -= y0 - 1.0;
         }
-        if (a.x > left) {
-            area -= clamp(p0.y, 0.0, 1.0) - 1.0;
-        }
-        int pieces = clamp(int(ceil(sqrt_bend * u_sqrt_detail)), 1, MAX_SUBDIVISIONS);
-        // The curve as a polynomial: `p0 + t * (d1 + t * (d2 + t * d3))`.
-        vec2 d1 = 3.0 * (p1 - p0);
-        vec2 d2 = 3.0 * (p0 - 2.0 * p1 + p2);
-        vec2 d3 = p3 - p0 + 3.0 * (p1 - p2);
-        vec2 previous = p0;
-        for (int j = 1; j <= pieces; j++) {
-            vec2 point = p3;
-            if (j < pieces) {
-                float t = float(j) / float(pieces);
-                point = p0 + t * (d1 + t * (d2 + t * d3));
+        for (; record <= last; record++) {
+            COUNT(x);
+            uvec4 curve = texel(record);
+            reference = uintBitsToFloat(curve.xy);
+            vec2 p3 = (reference - center) * u_zoom + 0.5;
+            float y3 = clamp(p3.y, 0.0, 1.0);
+            vec2 e1 = deviation(curve.z) * u_deviation;
+            vec2 e2 = deviation(curve.w) * u_deviation;
+            // The curve is within `pad` of its chord. Lines have no deviations.
+            vec2 pad = 0.75 * max(abs(e1), abs(e2));
+            vec2 lo = min(p0, p3) - pad;
+            vec2 hi = max(p0, p3) + pad;
+            // The same multiplication as in `curves::subdivisions`, so that the reference can
+            // flatten the curves into exactly the same pieces.
+            float sqrt_bend = float((curve.z >> 28u) | ((curve.w >> 28u) << 4u));
+            int pieces = clamp(int(ceil(sqrt_bend * u_sqrt_detail)), 1, MAX_SUBDIVISIONS);
+            // What is above, below or left of the pixel adds nothing. This sets the number of
+            // pieces rather than skipping the loop: renderers that shade several pixels at once
+            // run the loop for as long as any of them needs.
+            if (hi.y <= 0.0 || lo.y >= 1.0 || hi.x <= 0.0) {
+                pieces = 0;
+            } else if (lo.x >= 1.0) {
+                // Right of the pixel, only the height counts.
+                area -= y3 - y0;
+                pieces = 0;
             }
-            COUNT(y);
-            area -= edge_area(previous, point);
-            previous = point;
+            vec2 chord = p3 - p0;
+            vec2 previous = p0;
+            for (int j = 1; j <= pieces; j++) {
+                float t = float(j) / float(pieces);
+                vec2 point = j == pieces ? p3 : p0 + t * chord + (3.0 * t * (1.0 - t)) * (e1 * (1.0 - t) + e2 * t);
+                COUNT(y);
+                area -= edge_area(previous, point);
+                previous = point;
+            }
+            p0 = p3;
+            y0 = y3;
+        }
+        if (reference.x > left) {
+            area += y0 - 1.0;
         }
     }
     float coverage = u_even_odd
@@ -193,24 +228,28 @@ float curves(vec2 center) {
 }
 
 void main() {
+    // The pixel center in reference space.
+    vec2 center = (gl_FragCoord.xy - u_offset) / u_zoom;
+#if MODE == 0
+    // Without runs, this is the winding of the quad.
+    float coverage = curves(center);
+#else
     float coverage = 1.0;
     if (v_quad.w != QUAD_FILL) {
-        // The pixel center in reference space.
-        vec2 center = (gl_FragCoord.xy - u_offset) / u_zoom;
-#if MODE == 0
-        coverage = curves(center);
-#elif MODE == 1
+#if MODE == 1
         coverage = coverage_at(ivec2(floor(center)));
 #else
         coverage = bilinear(center);
 #endif
     }
+#endif
     o_color = u_color * coverage;
     if (u_show_quads) {
         vec4 tint = v_quad.w == QUAD_FILL ? vec4(0.0, 0.75, 0.9, 1.0) : vec4(1.0, 0.1, 0.6, 1.0);
         o_color = mix(o_color, tint, 0.3);
     }
 #ifdef COST
-    o_color = vec4(1.0, cost);
+    // One per fragment, plus `COST_BAND` per fragment that is not fully covered by its quad.
+    o_color = vec4(v_quad.w == QUAD_FILL ? 1.0 : 1.0 + COST_BAND, cost);
 #endif
 }

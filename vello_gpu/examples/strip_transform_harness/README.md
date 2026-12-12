@@ -51,7 +51,8 @@ use a CLI that is not on `PATH`. The page needs WebGL2.
     closer to the true shape than either renderer.
 - **Cached / Reference / Split / Diff / Blink**: what the canvas shows. In split view, drag the
   divider. **Gain** multiplies the difference image.
-- **Quads** tints band quads (computed per pixel) and fill quads (solid), and pauses the metrics.
+- **Quads** tints the quads of tiles with curves (computed per pixel) and fill quads (solid), and
+  pauses the metrics.
 - The status bar shows the largest and mean channel difference between the two frames out of
   255, what each renderer uploaded for the frame and in total, and the CPU time of regenerating
   strips. The loupe in the corner magnifies both frames and their difference around the pointer.
@@ -74,19 +75,25 @@ Sparse strips store coverage, and coverage is only right for the pixel grid it w
 What stays right under any pan and zoom is the outline itself, so the artifact stores that
 (`src/curves.rs`):
 
-- The outline as cubic curves. Lines and quadratic curves are stored as cubic curves, so a
-  filled path is stored exactly. Strokes are expanded to outlines first.
-- A tile index. Each tile lists the curves near it and stores one winding number that accounts
-  for all other curves. There is one tile grid per power of two of the zoom, each with tiles
-  twice as large, so that a pixel never has to look further than its own tile.
-- Quads that cover every affected pixel exactly once: _band_ quads over the tiles that have
-  curves, and _fill_ quads over the interior in between.
+- The outline as cubic curves, one texel each: the end point, and how far the two control
+  points are from the chord. A curve starts where the one before it ends. Lines and quadratic
+  curves are stored as cubic curves, and curves that bend by more than 1.5 reference pixels are
+  split, so a filled path is stored to within 1/16384 of a reference pixel. Strokes are expanded
+  to outlines first.
+- A tile index. Each tile has the curves near it, as runs of consecutive curves, and one winding
+  number that accounts for all other curves. There is one tile grid per power of two of the
+  zoom, each with tiles twice as large, so that a pixel never has to look further than its own
+  tile.
+- Quads that cover every affected pixel exactly once: one quad per tile that has curves, and
+  _fill_ quads over the interior in between. A quad carries its tile's winding number and where
+  the tile's runs are, or the run itself if there is only one, which is the common case.
 
-For a band quad, the fragment shader (`web/shaders/cached.frag.glsl`) reads the tile under the
-pixel, flattens each of the tile's curves into a few lines, with a tolerance in _screen_ pixels,
-and adds up the exact area that they cover of the pixel. Zooming in therefore shows the curves,
-not the resolution at which they were baked. The view picks the grid whose tiles are
-at least four screen pixels large. `src/model.rs` is the same code on the CPU, for the tests.
+The fragment shader (`web/shaders/cached.frag.glsl`) starts from the winding number of its
+quad. It skips the curves of the tile that are above, below or left of the pixel, flattens the
+others into a few lines, with a tolerance in _screen_ pixels, and adds up the exact area that
+they cover of the pixel. Zooming in therefore shows the curves, not the resolution at which
+they were baked. The view picks the grid whose tiles are at least four screen pixels large.
+`src/model.rs` is the same code on the CPU, for the tests.
 
 ### Strips and alphas
 
@@ -112,9 +119,13 @@ pixels the coverage was baked for; they are here to show what resampling coverag
   quarter of a screen pixel at 256× zoom. The page zooms up to 64×.
 - Positions are computed in `f32`. Artifacts can be up to 16384 px in size, and sub-pixel
   precision degrades for artifacts that large when they are zoomed in far.
-- Curves and their index take several times the memory of the strips. The object list shows
-  both sizes. Most of it is the index, which has not been tuned.
-- A fragment loops over the curves of its tile. GPU time is not measured.
+- Curves and their index take about twice the memory of the strips for the tiger and for large
+  shapes, and six times for 14 px text. The object list shows both sizes. Most of it is the
+  index: 16 bytes per tile and level.
+- A fragment loops over the curves of its tile, which are few as long as tiles are a few pixels
+  large and the path's features are not much smaller than a pixel.
+- Each level of the index is a separate set of quads; a view that zooms in far draws all quads
+  of the finest level, including those outside the viewport.
 - Only translation and uniform scale are implemented.
 - Removing an object compacts the data, which uploads the objects after it again.
 

@@ -5,7 +5,7 @@
 // what it costs when strips are regenerated and uploaded for the frame, as Vello GPU does today.
 
 /** Zoom factors relative to the scale at which the scenes are baked. */
-export const BENCH_ZOOMS = [0.25, 0.5, 1, 2, 4, 16];
+export const BENCH_ZOOMS = [0.25, 0.5, 0.7, 1, 1.4, 2, 4, 16];
 
 const SAMPLES = 5;
 // How long one sample should take, in milliseconds. Cheap passes are repeated to get there.
@@ -175,9 +175,14 @@ export async function runBenchmark({ harness, renderer, palette, bakeScale, onPr
             };
             const row = { zoom };
             for (const strategy of ['curves', 'nearest']) {
+                let drawn;
+                const draw = () => {
+                    drawn = renderer.renderCached(view, strategy, TOLERANCE, false);
+                };
                 row[strategy] = {
-                    ...(await timePass(renderer, renderer.cached, () => renderer.renderCached(view, strategy, TOLERANCE, false))),
+                    ...(await timePass(renderer, renderer.cached, draw)),
                     ...renderer.renderCost(view, strategy, TOLERANCE),
+                    quads: drawn.quads,
                 };
             }
 
@@ -227,10 +232,12 @@ export function benchTables(results) {
         'total ms',
         'Curves: GPU ms',
         'submit ms',
+        'quads',
+        'Mpx shaded',
+        'Mpx in tiles',
         'curves/px',
         'pieces/px',
         'texels/px',
-        'Mpx shaded',
         'Alphas: GPU ms',
         'texels/px',
     ];
@@ -251,10 +258,12 @@ export function benchTables(results) {
                 format(strips.cpu + gpuTime(strips)),
                 format(gpuTime(curves)),
                 format(curves.submit),
+                String(curves.quads),
+                (curves.fragments / 1e6).toFixed(2),
+                (curves.band / 1e6).toFixed(2),
                 perFragment(curves, 'curves'),
                 perFragment(curves, 'pieces'),
                 perFragment(curves, 'fetches'),
-                (curves.fragments / 1e6).toFixed(2),
                 format(gpuTime(nearest)),
                 perFragment(nearest, 'fetches'),
             ]),
@@ -270,6 +279,7 @@ export function benchSummary(results) {
     return (
         `${results.gpu}, ${results.width}×${results.height} px, flattening tolerance ${results.tolerance} px. ${method}; ` +
         'they are medians, like the CPU times. Strips are regenerated and uploaded for every frame; their GPU time ' +
-        'includes the upload. The curves and the alphas are uploaded once.'
+        'includes the upload. The curves and the alphas are uploaded once. "Mpx in tiles" are the shaded pixels in ' +
+        'tiles with curves; the columns after it are averages over all shaded pixels.'
     );
 }
