@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="Charts, user interfaces, maps and generative art drawn with Vello, ready to open and edit.">
+  <title>Gallery · Vello Playground</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M4 6 L16 28 L28 6 L21 6 L16 17 L11 6 Z' fill='%23a070ff'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="pages.css">
+  <link rel="preload" href="pkg/vello_playground_bg.wasm" as="fetch" type="application/wasm" crossorigin>
+  <script type="module" src="gallery.js"></script>
+</head>
+
+<body class="page">
+  <header class="toolbar">
+    <a class="brand" href="./" title="Vello Playground">
+      <svg viewBox="0 0 32 32" aria-hidden="true">
+        <defs>
+          <linearGradient id="brand-gradient" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stop-color="#ff7a59" />
+            <stop offset="0.5" stop-color="#c65cff" />
+            <stop offset="1" stop-color="#4f8cff" />
+          </linearGradient>
+        </defs>
+        <path d="M4 6 L16 28 L28 6 L21 6 L16 17 L11 6 Z" fill="url(#brand-gradient)" />
+      </svg>
+      <span><strong>Vello</strong> Playground</span>
+    </a>
+    <nav class="page-nav" aria-label="Pages">
+      <a href="./">Playground</a>
+      <a href="learn.html">Guide</a>
+      <a href="gallery.html" aria-current="page">Gallery</a>
+    </nav>
+    <span class="spacer"></span>
+    <a class="page-link" href="https://github.com/linebender/vello" target="_blank" rel="noopener">GitHub</a>
+  </header>
+
+  <main class="gallery">
+    <header>
+      <h1>Gallery</h1>
+      <p class="lead">
+        Scenes of the kinds that 2D graphics is typically used for, each a single script. Point at a
+        scene to play it, and click to open it in the playground, where you can change anything.
+      </p>
+    </header>
+    <div class="card-grid" id="gallery" aria-label="Gallery scenes"></div>
+
+    <h2>API tour</h2>
+    <p>One topic of the drawing API each. The <a href="learn.html">guide</a> explains them step by step.</p>
+    <div class="card-grid" id="tour" aria-label="API tour scenes"></div>
+  </main>
+</body>
+
+</html>
